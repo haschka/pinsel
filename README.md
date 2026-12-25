@@ -6,9 +6,11 @@ pictures along the bottom. It talks to a server over HTTP and nothing else:
 [qi-serve](https://github.com/haschka/qi) (Qwen-Image 2.1 on a CPU),
 stable-diffusion.cpp's `sd-server`, or anything else with the Stable Diffusion WebUI API.
 
-Plain C, Xlib, cairo and pango, like nebu, veda, xfiles and ocr_tool: black, white text,
-`#66ccff`, and every length a multiple of the font's line at `Xft.dpi`, so it is the same
-window at 96 dpi and at 290.
+Plain C, Xlib, cairo and pango. It shares one interface with nebu, veda, xfiles and netglobe:
+white DejaVu Sans Mono 8 on black with `#66ccff` for focus, every length a multiple of the
+font's line at `Xft.dpi` (the same window at 96 dpi and at 290), a top bar whose accent rule
+turns white when the window loses focus (as fvwm and emacs draw an inactive window), the echo
+area and minibuffer at the bottom, emacs keys, `M-x`, and a neon window icon.
 
 ```
 pinsel [-s host:port] [-f font] [-o directory] [-g WxH] [prompt]
@@ -84,8 +86,9 @@ file instead (white is repainted).
 
 ## Keys
 
-The keys are emacs's.
-- `F1` (or `C-h ?`) opens a help pane beside the picture. It explains the focused row, the
+The keys are emacs's, and Meta is Alt or Super (as in emacs with `x-super-keysym` set to
+meta), so `M-x` is also Super-x.
+- `F1` (or `C-h ?`, `C-h b`) opens a help pane beside the picture. It explains the focused row, the
   reference pictures and the mask, and lists every command with its keys.
 - `M-x` runs any command by name, with completion. Every row has a command, `set-steps`,
   `set-sampler`, `toggle-hires-fix` ..., and choices complete in the minibuffer.
@@ -100,8 +103,9 @@ The keys are emacs's.
 | | |
 |---|---|
 | C-c C-c, C-RET | paint |
-| C-c C-k, Esc | stop the painting (again: stop waiting for the server) |
-| C-g | quit a prefix, the minibuffer, a typed number, the mark |
+| C-c C-k | stop the painting (again: stop waiting for the server) |
+| C-g, ESC | quit a prefix, the minibuffer, a typed number, the mark, mask painting, the help (ESC also stops a painting) |
+| C-s, C-r | search the focused text row as you type; again: the next / previous match |
 | TAB, S-TAB, C-n, C-p | next, previous row (in text: line) |
 | C-f, C-b (Right, Left) | in text a character; on a value row the next / previous value (M-f, M-b: ten) |
 | C-a C-e M-f M-b M-< M-> | line start / end, words, start / end of the text |

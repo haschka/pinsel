@@ -20,9 +20,15 @@ the session's pictures along the bottom. It speaks the Stable Diffusion WebUI AP
 (/sdapi/v1/txt2img, img2img, progress, interrupt, samplers, schedulers) and reads
 /qi/v1/capabilities when the server offers it.
 .PP
-Lengths follow the font's line height at the resolution in the
+pinsel shares one interface with nebu, veda, xfiles and netglobe: white DejaVu Sans Mono 8 on
+black with
+.B #66ccff
+for focus, at the resolution in the
 .B Xft.dpi
-X resource.
+X resource (every length follows the font's line height); a top bar whose accent rule turns
+white when the window loses focus, as fvwm and emacs draw an inactive window; the echo area
+and minibuffer at the bottom; emacs keys and
+.BR M-x .
 .SH OPTIONS
 .TP
 .BI \-s " host:port"
@@ -43,10 +49,15 @@ screen wide and 60 % of it high.
 .I prompt
 The initial prompt.
 .SH KEYS
-The keys are emacs's.
+The keys are emacs's. Meta is Alt or Super (emacs with
+.B x-super-keysym
+set to meta), so
+.B M-x
+is also Super-x.
 .B F1
 (or
-.BR "C-h ?" )
+.BR "C-h ?" ,
+.BR "C-h b" )
 opens a help pane with the focused row's explanation, the reference pictures, the mask and
 every command with its keys;
 .B M-x
@@ -61,12 +72,17 @@ describe a key and a command. After a prefix key the keys that may follow are li
 .B C-c C-c, C-RET
 Paint.
 .TP
-.B C-c C-k, Esc
+.B C-c C-k
 Stop the painting: the server is asked to stop and answers with what it has; again, or no
-answer within 10 s, stops waiting for it. Esc also leaves mask painting and the help.
+answer within 10 s, stops waiting for it.
 .TP
-.B C-g
-Quit a prefix, the minibuffer, a typed number or the mark.
+.B C-g, ESC
+Quit a prefix, the minibuffer, a typed number or the mark, else mask painting, else the help.
+While a painting runs, ESC stops it, as C-c C-k does.
+.TP
+.B C-s, C-r
+Search the focused text row as you type (the prompt, the negative, a text row); C-s or C-r
+again finds the next or previous match, RET stays there, C-g goes back.
 .TP
 .B TAB, S-TAB, C-n, C-p
 Next, previous row; in a text row, the next or previous line.

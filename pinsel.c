@@ -54,8 +54,9 @@ typedef struct { double r, g, b, a; } Color;
 #define RGB(h) { ((h) >> 16 & 0xff) / 255.0, ((h) >> 8 & 0xff) / 255.0, ((h) & 0xff) / 255.0, 1 }
 #define RGBA(h, al) { ((h) >> 16 & 0xff) / 255.0, ((h) >> 8 & 0xff) / 255.0, ((h) & 0xff) / 255.0, al }
 
-/* the palette of nebu, veda, ocr_tool and ~/.Xresources */
-static const Color
+/* the palette shared by nebu, pinsel, veda, xfiles and netglobe (INTERFACE.md), taken from
+ * ~/.Xresources, the fvwm colorsets and the emacs faces; not every program uses every colour */
+static const Color __attribute__((unused))
 	c_bg       = RGB(0x000000),
 	c_fg       = RGB(0xffffff),
 	c_text     = RGB(0xe6e6e6),
@@ -64,10 +65,13 @@ static const Color
 	c_hdr_bg   = RGB(0x101010),
 	c_hdr_sel  = RGB(0x0f2a38),
 	c_accent   = RGB(0x66ccff),
-	c_sel_fill = RGBA(0x66ccff, 0.12),
-	c_busy     = RGB(0xffff66),
+	c_sel_fill = RGBA(0x66ccff, 0.16),
+	c_region   = RGB(0x245a75),
+	c_warn     = RGB(0xffff66),
 	c_error    = RGB(0xff6666),
-	c_ok       = RGB(0x66ff66);
+	c_ok       = RGB(0x66ff66),
+	c_magenta  = RGB(0xcc66ff),
+	c_cyan     = RGB(0x66ffff);
 
 static const char *server = DEFAULT_SERVER, *font_name = DEFAULT_FONT, *outdir = ".";
 
@@ -1390,13 +1394,13 @@ cancel_job(void)
 		pthread_mutex_lock(&lock);
 		job.abort = 1;
 		pthread_mutex_unlock(&lock);
-		set_message(&c_busy, "stopped waiting for %s", server);
+		set_message(&c_warn, "stopped waiting for %s", server);
 		return;
 	}
 	job.cancel = 1;
 	job.t_cancel = now();
 	if(!pthread_create(&t, NULL, interrupt_thread, NULL)) pthread_detach(t);
-	set_message(&c_busy, "cancelling - Esc (or C-c C-k) again stops waiting");
+	set_message(&c_warn, "cancelling - Esc (or C-c C-k) again stops waiting");
 }
 
 static void zoom_fit(void);
@@ -1522,6 +1526,7 @@ static int mask_mode, stroke;  /* stroke: 1 painting, -1 erasing, 0 none */
 static cairo_surface_t *mask_a8;
 static double brush, stroke_x, stroke_y;
 static char pending[64];       /* a prefix key typed: C-x, C-c, C-h */
+static int win_focused;            /* the top bar is accent while focused, white when not (fvwm, emacs) */
 static int describing;         /* C-h k: the next key is described, not run */
 static void mask_check(void);
 
@@ -1532,7 +1537,7 @@ static int mx = -1, my = -1, drag_pan, pan_x0, pan_y0;
 static double pan_ox0, pan_oy0;
 
 /* the minibuffer: a prompt in the status bar, nebu style, with emacs completion above it */
-enum { P_PATH, P_SAVE, P_COMMAND, P_DESCRIBE, P_VALUE, P_IMGREF, P_SERVER };
+enum { P_PATH, P_SAVE, P_COMMAND, P_DESCRIBE, P_VALUE, P_IMGREF, P_SERVER, P_SEARCH };
 static struct {
 	int open, kind;
 	const char *label;
@@ -1545,7 +1550,7 @@ static struct {
 	int moved;                 /* C-n / C-p chose one: RET takes it rather than the text */
 } prompt;
 
-typedef struct { char name[PATH_MAX]; char note[256]; int id; } Cand;
+typedef struct { char name[PATH_MAX]; char note[256]; char keys[160]; int id; } Cand;
 #define MAX_CAND 512
 static Cand cand[MAX_CAND];
 static int ncand;
@@ -1657,7 +1662,7 @@ ref_span(void *u, size_t from, size_t to, int n)
 }
 
 /* the colours of a text row: its <imageN> names (blue: on the references row, red: not), and the
- * region while the mark is set */
+ * region while the mark is set or an isearch has found a match (any text row, one line or several) */
 static PangoAttrList *
 text_attrs(int k)
 {
@@ -1667,9 +1672,8 @@ text_attrs(int k)
 	if(k == K_PROMPT || k == K_NEG) named_refs_spans(buf_str(&f->text), &m, ref_span, l);
 	if(f->mark_on && k == focus && f->mark != f->caret) {
 		size_t a = f->mark < f->caret ? f->mark : f->caret, b = f->mark < f->caret ? f->caret : f->mark;
-		static const Color reg = RGB(0x245a75);
 		if(b > f->text.n) b = f->text.n;
-		pango_attr_list_insert(l, attr_range(pango_attr_background_new(PCOL(reg)), a, b));
+		pango_attr_list_insert(l, attr_range(pango_attr_background_new(PCOL(c_region)), a, b));
 	}
 	return l;
 }
@@ -1914,7 +1918,7 @@ draw_panel(cairo_t *cr)
 		const int inactive = ((k == K_STRENGTH || k == K_MASK || k == K_INVERT) && !F[K_INIT].npics) ||
 			(k >= K_HR_UPSCALER && k <= K_HR_STRENGTH && (!F[K_HIRES].v || F[K_INIT].npics));
 		if(foc) {
-			fill_rect(cr, 0, y, panel_w - lw, f->hgt, &c_sel_fill);
+			fill_rect(cr, 0, y, panel_w - lw, f->hgt, &c_hdr_sel);
 			fill_rect(cr, 0, y, 2 * lw, f->hgt, &c_accent);
 		}
 		draw_text(cr, f->label, x0 + pad, y, label_w - 2 * pad, 0, foc ? &c_accent : &c_dim);
@@ -1927,7 +1931,7 @@ draw_panel(cairo_t *cr)
 		} break;
 		case F_LINE:
 			if(!f->text.n && !foc) draw_text(cr, "(model default)", vx, y, vw, 0, &c_grid);
-			else wrapped(cr, buf_str(&f->text), vx, y, vw, &c_fg, (long)(f->caret < f->text.n ? f->caret : f->text.n), foc);
+			else wrapped_k(cr, buf_str(&f->text), vx, y, vw, &c_fg, (long)(f->caret < f->text.n ? f->caret : f->text.n), foc, k);
 			break;
 		case F_REFS:
 			if(!f->npics)
@@ -2121,7 +2125,7 @@ draw_strip(cairo_t *cr)
 {
 	double y = win_h - bar_h - strip_h, x, th = strip_h - 2 * pad;
 	if(!nhist) return;
-	fill_rect(cr, canvas_x(), y, canvas_w(), strip_h, &c_hdr_bg);
+	fill_rect(cr, canvas_x(), y, canvas_w(), strip_h, &c_bg);
 	fill_rect(cr, canvas_x(), y, canvas_w(), lw, &c_grid);
 	cairo_save(cr);
 	cairo_rectangle(cr, canvas_x(), y, canvas_w(), strip_h);
@@ -2152,7 +2156,8 @@ draw_top(cairo_t *cr)
 	double x = 0, y = (bar_h - row_h) / 2, rw = 0;
 	const Pic *p = canvas_pic();
 	fill_rect(cr, 0, 0, win_w, bar_h, &c_bg);
-	x += chip(cr, "pinsel", 0, 0, bar_h - lw, &c_bg, &c_accent) + pad;
+	x += (win_focused ? chip(cr, "pinsel", 0, 0, bar_h - lw, &c_bg, &c_accent) :
+		chip(cr, "pinsel", 0, 0, bar_h - lw, &c_fg, &c_bg)) + pad;
 	if(p && !job.running) {
 		snprintf(buf, sizeof buf, "%.0f%%", zoom * 100);
 		rw = draw_text(cr, buf, win_w / 2.0, y, win_w / 2.0 - pad, 1, &c_accent) + 3 * pad;
@@ -2175,14 +2180,14 @@ draw_top(cairo_t *cr)
 		else snprintf(buf, sizeof buf, "%d / %d   %d × %d", shown + 1, nhist, r->w, r->h);
 		draw_text(cr, buf, x, y, win_w - x - rw, 0, &c_dim);
 	}
-	fill_rect(cr, 0, bar_h - lw, win_w, lw, &c_accent);
+	fill_rect(cr, 0, bar_h - lw, win_w, lw, win_focused ? &c_accent : &c_fg);
 }
 
 static const Color *
 state_color(int s)
 {
 	switch(s) {
-	case S_BUSY: return &c_busy;
+	case S_BUSY: return &c_warn;
 	case S_DONE: return &c_ok;
 	case S_ERROR: case S_OFFLINE: return &c_error;
 	case S_CANCEL: return &c_dim;
@@ -2209,6 +2214,7 @@ draw_bottom(cairo_t *cr)
 		case P_DESCRIBE: hint = "TAB completes   RET describes   C-g quits"; break;
 		case P_IMGREF: hint = "C-n C-p choose   RET types it into the prompt   C-g quits"; break;
 		case P_SERVER: hint = "host:port or a URL   C-n C-p choose   RET connects   C-g quits"; break;
+		case P_SEARCH: hint = "C-s next   C-r previous   RET stays   C-g goes back"; break;
 		default: hint = ncand ? "TAB completes   C-n C-p choose   RET sets   C-g quits" : "RET sets   empty: the default   C-g quits";
 		}
 		double hw = text_width(hint) + 2 * pad;
@@ -2263,7 +2269,7 @@ draw_bottom(cairo_t *cr)
 		rw = draw_text(cr, buf, win_w / 2.0, y, win_w / 2.0 - pad, 1, col) + 3 * pad;
 		/* a hairline of the steps done, under the status bar's top */
 		if(job.steps > 0)
-			fill_rect(cr, 0, y0, win_w * job.step / job.steps, lw, &c_busy);
+			fill_rect(cr, 0, y0, win_w * job.step / job.steps, lw, &c_warn);
 	} else if(shown >= 0 && shown < nhist) {
 		snprintf(buf, sizeof buf, "%.1f s", hist[shown].secs);
 		rw = draw_text(cr, buf, win_w / 2.0, y, win_w / 2.0 - pad, 1, &c_dim) + 3 * pad;
@@ -2414,7 +2420,7 @@ commit_number(int k)
 		if(v < 0) f->seed = -1;
 		else if(errno == ERANGE) {
 			f->seed = LLONG_MAX;
-			set_message(&c_busy, "a seed is at most %lld", LLONG_MAX);
+			set_message(&c_warn, "a seed is at most %lld", LLONG_MAX);
 		} else
 			f->seed = v;
 		return;
@@ -2516,7 +2522,7 @@ add_picture(int k, const char *path)
 		f->cur = f->npics++;
 	} else {
 		pic_free(&p);
-		set_message(&c_busy, "the model takes %d reference pictures", f->maxpics);
+		set_message(&c_warn, "the model takes %d reference pictures", f->maxpics);
 		return -1;
 	}
 	t = tilde(path);
@@ -2943,7 +2949,7 @@ insert_image_name(int k, size_t pos, int n)
 	f->caret = pos;
 	ed_insert(&e, tok, strlen(tok), 0);
 	if(n > F[K_REFS].npics)
-		set_message(&c_busy, "<image%d> is not on the references row yet (it has %d) - C-c r adds one", n, F[K_REFS].npics);
+		set_message(&c_warn, "<image%d> is not on the references row yet (it has %d) - C-c r adds one", n, F[K_REFS].npics);
 	else
 		set_message(&c_ok, "<image%d> is %s", n, F[K_REFS].pics[n - 1].name);
 }
@@ -3025,11 +3031,11 @@ mask_begin(void)
 {
 	const Pic *ip;
 	if(F[K_MASK].hidden || F[K_INIT].hidden) {
-		set_message(&c_busy, "this model takes no mask");
+		set_message(&c_warn, "this model takes no mask");
 		return 0;
 	}
 	if(!F[K_INIT].npics) {
-		set_message(&c_busy, "a mask is painted on the init picture: C-c i loads one, C-c I takes the picture on the canvas");
+		set_message(&c_warn, "a mask is painted on the init picture: C-c i loads one, C-c I takes the picture on the canvas");
 		return 0;
 	}
 	ip = &F[K_INIT].pics[0];
@@ -3161,7 +3167,7 @@ open_path(int k)
 {
 	char *cwd, *t, *init;
 	if(F[k].hidden) {
-		set_message(&c_busy, "this model takes no %s", k == K_REFS ? "reference pictures" : k == K_INIT ? "init picture" : "mask");
+		set_message(&c_warn, "this model takes no %s", k == K_REFS ? "reference pictures" : k == K_INIT ? "init picture" : "mask");
 		return;
 	}
 	cwd = getcwd(NULL, 0), t = tilde(cwd ? cwd : ".");
@@ -3226,7 +3232,7 @@ connect_to(const char *name)
 		return;
 	}
 	if(job.running) {
-		set_message(&c_busy, "a painting is running - C-c C-k cancels it first");
+		set_message(&c_warn, "a painting is running - C-c C-k cancels it first");
 		g_free(t);
 		return;
 	}
@@ -3249,26 +3255,28 @@ connect_to(const char *name)
 static void c_connect(int a) { (void)a; prompt_open(P_SERVER, "connect to", -1, ""); }
 static void c_paint(int a) { (void)a; commit_number(focus); mask_check(); start_job(); }
 static void c_cancel(int a) { (void)a; if(job.running) cancel_job(); else set_message(&c_dim, "nothing is painting"); }
-static void
-c_escape(int a)
-{
-	(void)a;
-	F[focus].mark_on = 0;
-	if(job.running) cancel_job();
-	else if(F[focus].editing) F[focus].editing = 0;
-	else if(mask_mode) mask_end();
-	else if(help_open) help_open = 0;
-	else message[0] = 0;
-}
+/* C-g: leave the mark, a typed number, a stroke, mask painting, the help - one at a time, as
+ * emacs's keyboard-quit leaves one thing */
 static void
 c_quit_kbd(int a)
 {
 	(void)a;
-	F[focus].mark_on = 0;
-	F[focus].editing = 0;
 	stroke = 0;
-	if(job.running) set_message(&c_dim, "quit - C-c C-k (or Esc) cancels the painting");
+	if(F[focus].mark_on || F[focus].editing) F[focus].mark_on = 0, F[focus].editing = 0;
+	else if(mask_mode) mask_end();
+	else if(help_open) help_open = 0, resize(win_w, win_h);
+	if(job.running) set_message(&c_dim, "quit - C-c C-k (or ESC) cancels the painting");
 	else set_message(&c_dim, "quit");
+}
+/* ESC: C-g, except that a painting in progress is cancelled first */
+static void
+c_escape(int a)
+{
+	if(job.running) {
+		F[focus].mark_on = 0;
+		cancel_job();
+	} else
+		c_quit_kbd(a);
 }
 static void c_refresh(int a) { (void)a; set_message(&c_dim, "asking %s", server); caps_fetch(); }
 static void c_mx(int a) { (void)a; prompt_open(P_COMMAND, "M-x", -1, ""); }
@@ -3307,7 +3315,7 @@ static void c_set_mask(int a) { (void)a; open_path(K_MASK); }
 static void
 c_shown_to(int k)
 {
-	if(F[k].hidden) set_message(&c_busy, "this model takes no %s", k == K_REFS ? "reference pictures" : "init picture");
+	if(F[k].hidden) set_message(&c_warn, "this model takes no %s", k == K_REFS ? "reference pictures" : "init picture");
 	else if(shown < 0 || shown >= nhist) set_message(&c_dim, "no picture on the canvas yet");
 	else use_shown(k);
 }
@@ -3331,14 +3339,14 @@ static void
 c_insert_ref(int a)
 {
 	if(F[K_REFS].hidden) {
-		set_message(&c_busy, "this model takes no reference pictures");
+		set_message(&c_warn, "this model takes no reference pictures");
 		return;
 	}
 	if(a > 0) {
 		int k = focus == K_NEG ? K_NEG : K_PROMPT;
 		insert_image_name(k, focus == k ? F[k].caret : F[k].text.n, a);
 	} else if(!F[K_REFS].npics)
-		set_message(&c_busy, "no reference pictures yet - C-c r adds one");
+		set_message(&c_warn, "no reference pictures yet - C-c r adds one");
 	else
 		prompt_open(P_IMGREF, "insert reference", -1, "");
 }
@@ -3467,6 +3475,16 @@ c_eol(int a)
 	if(!ed_get(&e)) return;
 	while(*e.caret < e.b->n && e.b->d[*e.caret] != '\n') (*e.caret)++;
 }
+/* DEL and C-d with an active region delete the region, as emacs's delete-active-region */
+static int
+ed_delete_region(Ed *e)
+{
+	size_t a = *e->mark < *e->caret ? *e->mark : *e->caret, b = *e->mark < *e->caret ? *e->caret : *e->mark;
+	if(!*e->mark_on || a == b) return 0;
+	ed_delete(e, a, b, 2);
+	return 1;
+}
+
 static void
 c_del_char(int a)
 {
@@ -3474,7 +3492,7 @@ c_del_char(int a)
 	Field *f = &F[focus];
 	(void)a;
 	if(ed_get(&e)) {
-		ed_delete(&e, *e.caret, utf8_next(e.b->d, e.b->n, *e.caret), 2);
+		if(!ed_delete_region(&e)) ed_delete(&e, *e.caret, utf8_next(e.b->d, e.b->n, *e.caret), 2);
 		return;
 	}
 	if(f->kind == F_REFS || f->kind == F_IMAGE) remove_pic(focus);
@@ -3488,7 +3506,7 @@ c_del_back(int a)
 	Field *f = &F[focus];
 	(void)a;
 	if(ed_get(&e)) {
-		ed_delete(&e, utf8_prev(e.b->d, *e.caret), *e.caret, 2);
+		if(!ed_delete_region(&e)) ed_delete(&e, utf8_prev(e.b->d, *e.caret), *e.caret, 2);
 		return;
 	}
 	if(f->editing && f->text.n) f->text.n = utf8_prev(f->text.d, f->text.n), f->text.d[f->text.n] = 0;
@@ -3621,6 +3639,9 @@ static void c_mask_negate(int a) { (void)a; mask_all(2); }
 static void c_brush_up(int a) { (void)a; mask_brush(1.25); }
 static void c_brush_down(int a) { (void)a; mask_brush(0.8); }
 
+static void c_isearch_fwd(int a);
+static void c_isearch_back(int a);
+
 enum { G_PAINT, G_PICTURES, G_REFS, G_MASK, G_ROWS, G_EDIT, G_HELP, NGROUPS };
 static const char *const group_name[NGROUPS] = {
 	"painting", "pictures", "reference pictures", "the mask", "rows", "editing text", "help and view",
@@ -3702,6 +3723,8 @@ static const Cmd cmds[] = {
 	{ "yank", c_yank, G_EDIT, CF_MINI, "middle click: the selection", "paste the clipboard" },
 	{ "set-mark", c_set_mark, G_EDIT, CF_MINI, NULL, "set the mark: the region runs from it to the caret" },
 	{ "mark-whole-row", c_mark_all, G_EDIT, CF_MINI, NULL, "the whole text as the region" },
+	{ "isearch-forward", c_isearch_fwd, G_EDIT, 0, NULL, "search the focused text row as you type; C-s again: the next match" },
+	{ "isearch-backward", c_isearch_back, G_EDIT, 0, NULL, "search the focused text row backwards; C-r again: the previous match" },
 	{ "undo", c_undo, G_EDIT, 0, NULL, "undo a change of a text row (painting the mask: a stroke)" },
 	{ "redo", c_redo, G_EDIT, 0, NULL, "redo what undo took back" },
 	{ "newline", c_newline, G_EDIT, 0, NULL, "a new line in the prompt" },
@@ -3755,6 +3778,7 @@ static const Bind binds[] = {
 	{ "C-d", "delete-char", 0 }, { "<delete>", "delete-char", 0 }, { "DEL", "delete-backward-char", 0 },
 	{ "M-d", "kill-word", 0 }, { "M-DEL", "backward-kill-word", 0 }, { "C-DEL", "backward-kill-word", 0 },
 	{ "C-k", "kill-line", 0 }, { "C-w", "kill-region", 0 }, { "M-w", "copy-region", 0 }, { "C-y", "yank", 0 },
+	{ "C-s", "isearch-forward", 0 }, { "C-r", "isearch-backward", 0 },
 	{ "C-SPC", "set-mark", 0 }, { "C-@", "set-mark", 0 }, { "C-x h", "mark-whole-row", 0 },
 	{ "C-/", "undo", 0 }, { "C-_", "undo", 0 }, { "C-x u", "undo", 0 }, { "C-?", "redo", 0 }, { "C-M-_", "redo", 0 },
 	{ "C-j", "newline", 0 }, { "S-RET", "newline", 0 }, { "C-t", "transpose-chars", 0 },
@@ -3802,7 +3826,7 @@ field_command(int k)
 	Field *f = &F[k];
 	char label[64], init[256];
 	if(f->hidden) {
-		set_message(&c_busy, "the model has no %s", f->label);
+		set_message(&c_warn, "the model has no %s", f->label);
 		return;
 	}
 	set_focus(k);
@@ -3904,6 +3928,7 @@ cand_add(const char *name, const char *note, int id)
 	if(ncand == MAX_CAND) return;
 	snprintf(cand[ncand].name, sizeof cand[ncand].name, "%s", name);
 	snprintf(cand[ncand].note, sizeof cand[ncand].note, "%s", note);
+	cand[ncand].keys[0] = 0;
 	cand[ncand].id = id;
 	ncand++;
 }
@@ -3936,6 +3961,66 @@ path_cands(void)
 	g_free(full);
 }
 
+/* C-s / C-r: incremental search in the focused text row. The match is shown as the region; the
+ * minibuffer holds what is searched for. */
+static size_t is_origin, is_at;
+static int is_dir = 1, is_fail;
+
+static void
+isearch_run(int step)
+{
+	Field *f = &F[prompt.target];
+	const char *t = buf_str(&f->text), *q = buf_str(&prompt.text);
+	const size_t n = strlen(q), len = f->text.n;
+	long hit = -1;
+	if(!n) {
+		f->caret = is_origin, f->mark_on = 0, is_at = is_origin, is_fail = 0;
+		return;
+	}
+	for(int wrap = 0; wrap < 2 && hit < 0; wrap++) {
+		long i, from = (long)is_at + (step ? is_dir : 0);
+		if(wrap) {
+			if(!step) break;
+			from = is_dir > 0 ? 0 : (long)len - (long)n;
+		}
+		if(is_dir > 0) {
+			for(i = from < 0 ? 0 : from; i + (long)n <= (long)len; i++)
+				if(!g_ascii_strncasecmp(t + i, q, n)) { hit = i; break; }
+		} else {
+			if(from > (long)len - (long)n) from = (long)len - (long)n;
+			for(i = from; i >= 0; i--)
+				if(!g_ascii_strncasecmp(t + i, q, n)) { hit = i; break; }
+		}
+	}
+	is_fail = hit < 0;
+	if(is_fail) {
+		set_message(&c_error, "failing isearch: %s", q);
+		return;
+	}
+	is_at = (size_t)hit;
+	f->mark = is_dir > 0 ? is_at : is_at + n;
+	f->caret = is_dir > 0 ? is_at + n : is_at;
+	f->mark_on = 1;
+	message[0] = 0;
+}
+
+static void
+isearch_begin(int dir)
+{
+	Field *f = &F[focus];
+	if(f->kind != F_TEXT && f->kind != F_LINE) {
+		set_message(&c_dim, "C-s and C-r search the text of a text row (the prompt, the negative...)");
+		return;
+	}
+	is_dir = dir;
+	is_origin = is_at = f->caret < f->text.n ? f->caret : f->text.n;
+	is_fail = 0;
+	f->editing = 0;
+	prompt_open(P_SEARCH, dir > 0 ? "isearch" : "isearch backward", focus, "");
+}
+static void c_isearch_fwd(int a) { (void)a; isearch_begin(1); }
+static void c_isearch_back(int a) { (void)a; isearch_begin(-1); }
+
 static void
 cands_update(void)
 {
@@ -3950,14 +4035,19 @@ cands_update(void)
 		path_cands();
 		prompt.sel = -1;
 		return;
+	case P_SEARCH:
+		isearch_run(0);
+		prompt.sel = -1;
+		return;
 	case P_COMMAND:
 	case P_DESCRIBE:
 		for(int pass = 2; pass >= 1; pass--) {
 			for(int i = 0; i < NCMDS; i++) {
 				if(cand_match(cmds[i].name, q) != pass) continue;
 				cmd_keys(&cmds[i], keys, sizeof keys);
-				snprintf(note, sizeof note, "%s%s%s", keys, *keys ? "  " : "", cmds[i].doc);
-				cand_add(cmds[i].name, note, i);
+				cand_add(cmds[i].name, cmds[i].doc, i);
+				if(ncand && cand[ncand - 1].id == i && !strcmp(cand[ncand - 1].name, cmds[i].name))
+					snprintf(cand[ncand - 1].keys, sizeof cand[ncand - 1].keys, "%s", keys);
 			}
 			for(int k = 0; k < NFIELDS; k++) {
 				if(!field_cmd[k] || F[k].hidden) continue;
@@ -4122,6 +4212,11 @@ prompt_accept(void)
 	}
 	prompt.open = 0;
 	switch(kind) {
+	case P_SEARCH:
+		F[target].mark_on = 0;
+		if(*t && !is_fail) set_message(&c_dim, "found %s - the mark is where the search began", t);
+		F[target].mark = is_origin;
+		break;
 	case P_PATH:
 	case P_SAVE: {
 		char *path = expand_tilde(t);
@@ -4180,8 +4275,18 @@ static int
 mini_key(const char *kn)
 {
 	if(!strcmp(kn, "C-g") || !strcmp(kn, "ESC")) {
+		if(prompt.kind == P_SEARCH) {
+			F[prompt.target].caret = is_origin;
+			F[prompt.target].mark_on = 0;
+		}
 		prompt.open = 0;
 		set_message(&c_dim, "quit");
+		return 1;
+	}
+	if(prompt.kind == P_SEARCH && (!strcmp(kn, "C-s") || !strcmp(kn, "C-r"))) {
+		is_dir = kn[2] == 's' ? 1 : -1;
+		snprintf(prompt.labelbuf, sizeof prompt.labelbuf, "%s", is_dir > 0 ? "isearch" : "isearch backward");
+		isearch_run(1);
 		return 1;
 	}
 	if(!strcmp(kn, "RET")) { prompt_accept(); return 1; }
@@ -4259,7 +4364,8 @@ key_name(KeySym ks, unsigned state, char *out, size_t n)
 			snprintf(base, sizeof base, "<%s>", s ? s : "?");
 		}
 	}
-	snprintf(out, n, "%s%s%s%s", state & ControlMask ? "C-" : "", state & Mod1Mask ? "M-" : "",
+	/* Meta is Alt or Super: emacs here runs with x-super-keysym set to meta */
+	snprintf(out, n, "%s%s%s%s", state & ControlMask ? "C-" : "", state & (Mod1Mask | Mod4Mask) ? "M-" : "",
 		named && (state & ShiftMask) ? "S-" : "", base);
 	return 1;
 }
@@ -4358,15 +4464,15 @@ key_input(const XKeyEvent *e, const char *s, int n, KeySym ks)
 		goto out;
 	}
 	if(*pending || describing) {
-		if(describing && !*pending && !(e->state & (ControlMask | Mod1Mask)))
+		if(describing && !*pending && !(e->state & (ControlMask | Mod1Mask | Mod4Mask)))
 			set_message(&c_accent, "%s is not a command: in text it types itself; [ ] + - 0 1 r x act on some rows", seq);
 		else
-			set_message(&c_error, "%s is undefined - F1 lists the keys", seq);
+			set_message(&c_dim, "%s is undefined - F1 lists the keys", seq);
 		pending[0] = 0;
 		describing = 0;
 		goto out;
 	}
-	if(e->state & (ControlMask | Mod1Mask)) {
+	if(e->state & (ControlMask | Mod1Mask | Mod4Mask)) {
 		set_message(&c_dim, "%s is undefined - F1 lists the keys, M-x the commands", seq);
 		goto out;
 	}
@@ -4459,7 +4565,7 @@ dnd_drop(const char *uris)
 	if(k < 0 || (F[k].kind != F_REFS && F[k].kind != F_IMAGE)) k = K_REFS;
 	if(F[k].hidden) k = !F[K_INIT].hidden ? K_INIT : -1, into = -1;
 	if(k < 0) {
-		set_message(&c_busy, "this model takes no pictures");
+		set_message(&c_warn, "this model takes no pictures");
 		free(list);
 		return;
 	}
@@ -4526,9 +4632,10 @@ hm(GString *g, const char *fmt, ...)
 	g_free(t);
 }
 
+/* c_accent, c_dim and c_fg, as pango markup wants them */
 #define H_ACC  "<span foreground='#66ccff'>"
 #define H_DIM  "<span foreground='#7a7a7a'>"
-#define H_HEAD "<span foreground='#66ccff' weight='bold'>"
+#define H_HEAD "<span foreground='#ffffff' weight='bold'>"
 #define H_END  "</span>"
 
 static void
@@ -4563,8 +4670,7 @@ help_text(GString *g, size_t *refs_at)
 {
 	const Field *f = &F[focus];
 	char keys[200], fn[64];
-	hm(g, H_HEAD "help" H_END H_DIM "   F1 closes   C-h k: a key   C-h f: a command   M-x: run any   "
-	      "C-x C-= / C-x C--: letter size" H_END "\n");
+	hm(g, H_HEAD "help" H_END H_DIM "   F1 closes   C-h k a key   C-h f a command   M-x any command" H_END "\n");
 	hm(g, "\n" H_HEAD "this row: %s" H_END "\n%s\n", f->label, field_doc[focus] ? field_doc[focus] : f->help ? f->help : "");
 	if(field_cmd[focus]) {
 		field_cmd_name(focus, fn, sizeof fn);
@@ -4618,8 +4724,8 @@ draw_help(cairo_t *cr)
 	pango_layout_set_markup(hlay, g->str, -1);
 	pango_layout_get_pixel_size(hlay, &tw, &th);
 	if(help_scroll > th - h / 2) help_scroll = fmax(0, th - h / 2);
-	fill_rect(cr, x, y0, w, h, &c_hdr_bg);
-	fill_rect(cr, x, y0, lw, h, &c_accent);
+	fill_rect(cr, x, y0, w, h, &c_bg);
+	fill_rect(cr, x, y0, lw, h, &c_grid);
 	cairo_save(cr);
 	cairo_rectangle(cr, x, y0, w, h);
 	cairo_clip(cr);
@@ -4669,14 +4775,19 @@ draw_popup(cairo_t *cr)
 	y = win_h - bar_h - h;
 	for(int i = 0; i < n; i++) nw = fmax(nw, text_width(list[i].name));
 	nw = fmin(nw, win_w * 0.45);
-	fill_rect(cr, 0, y, win_w, h, &c_hdr_bg);
-	fill_rect(cr, 0, y, win_w, lw, &c_accent);
+	fill_rect(cr, 0, y, win_w, h, &c_bg);
+	fill_rect(cr, 0, y, win_w, lw, &c_grid);
 	for(int i = 0; i < rows && first + i < n; i++) {
 		const Cand *c = &list[first + i];
-		const double ry = y + pad / 2 + i * row_h;
-		if(first + i == sel) fill_rect(cr, 0, ry, win_w, row_h, &c_sel_fill);
-		draw_text(cr, c->name, 2 * pad, ry, nw, 0, first + i == sel || (!which && prompt.kind <= P_SAVE && c->id) ? &c_accent : &c_fg);
-		draw_text(cr, c->note, 4 * pad + nw, ry, win_w - nw - 6 * pad - char_w * 9, 0, &c_dim);
+		const double ry = y + pad / 2 + i * row_h, right = win_w - char_w * 9 - 2 * pad;
+		double kw = 0;
+		if(first + i == sel) fill_rect(cr, 0, ry, win_w, row_h, &c_hdr_sel);
+		/* after a prefix the names are keys: in the accent, as the help shows keys */
+		draw_text(cr, c->name, 2 * pad, ry, nw, 0, which || first + i == sel || (!which && prompt.kind <= P_SAVE && c->id) ? &c_accent : &c_fg);
+		/* a command's keys right aligned, as emacs's M-x shows them */
+		if(c->keys[0]) kw = draw_text(cr, c->keys, right - fmin(char_w * 28, (right - 4 * pad - nw) / 2), ry,
+			fmin(char_w * 28, (right - 4 * pad - nw) / 2), 1, &c_dim) + 2 * pad;
+		draw_text(cr, c->note, 4 * pad + nw, ry, right - 4 * pad - nw - kw, 0, &c_dim);
 	}
 	snprintf(b, sizeof b, "%d/%d", sel >= 0 ? sel + 1 : 0, n);
 	if(!which) draw_text(cr, b, win_w - char_w * 9 - pad, y + pad / 2, char_w * 9, 1, &c_dim);
@@ -4926,6 +5037,79 @@ x_error(Display *d, XErrorEvent *e)
 	return 0;
 }
 
+/* the window's icon: a brush in neon, drawn the way veda draws its tool icons (INTERFACE.md):
+ * a 24x24 design space, a wide translucent halo stroke, then the crisp core over it */
+static void
+icon_brush(cairo_t *cr, int core)
+{
+	const double k = 1.6 / M_SQRT2;   /* half the ferrule's width, across the handle */
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_set_line_width(cr, core ? 1.8 : 5.0);
+	/* the handle */
+	cairo_move_to(cr, 20, 4);
+	cairo_line_to(cr, 14, 10);
+	cairo_stroke(cr);
+	/* the ferrule */
+	cairo_move_to(cr, 14 + k, 10 + k);
+	cairo_line_to(cr, 11 + k, 13 + k);
+	cairo_line_to(cr, 11 - k, 13 - k);
+	cairo_line_to(cr, 14 - k, 10 - k);
+	cairo_close_path(cr);
+	cairo_stroke(cr);
+	/* the tip, solid */
+	cairo_move_to(cr, 11 + k, 13 + k);
+	cairo_curve_to(cr, 9.5, 17.5, 7.5, 19.5, 4.5, 19.5);
+	cairo_curve_to(cr, 4.5, 16.5, 6.5, 14.5, 11 - k, 13 - k);
+	cairo_close_path(cr);
+	if(core) cairo_fill_preserve(cr);
+	cairo_stroke(cr);
+}
+
+static void
+set_wm_icon(void)
+{
+	static const int sizes[] = { 16, 32, 48, 64, 128 };
+	size_t n = 0, at = 0;
+	unsigned long *data;
+	for(size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) n += 2 + (size_t)sizes[i] * sizes[i];
+	data = xmalloc(n * sizeof *data);
+	for(size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+		const int sz = sizes[i];
+		cairo_surface_t *sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sz, sz);
+		cairo_t *cr = cairo_create(sf);
+		cairo_scale(cr, sz / 24.0, sz / 24.0);
+		/* the halo as one group, so that its overlapping strokes do not add up */
+		cairo_push_group(cr);
+		cairo_set_source_rgba(cr, c_accent.r, c_accent.g, c_accent.b, 1);
+		icon_brush(cr, 0);
+		cairo_pop_group_to_source(cr);
+		cairo_paint_with_alpha(cr, 0.22);
+		cairo_set_source_rgba(cr, c_accent.r, c_accent.g, c_accent.b, 1);
+		icon_brush(cr, 1);
+		cairo_destroy(cr);
+		cairo_surface_flush(sf);
+		data[at++] = (unsigned long)sz;
+		data[at++] = (unsigned long)sz;
+		{
+			const unsigned char *px = cairo_image_surface_get_data(sf);
+			const int stride = cairo_image_surface_get_stride(sf);
+			for(int y = 0; y < sz; y++)
+				for(int x = 0; x < sz; x++) {
+					/* cairo's pixels are premultiplied, _NET_WM_ICON's are not */
+					uint32_t p = *(const uint32_t *)(px + y * stride + x * 4), a = p >> 24, r = p >> 16 & 0xff,
+						g = p >> 8 & 0xff, b = p & 0xff;
+					if(a) r = r * 255 / a, g = g * 255 / a, b = b * 255 / a;
+					data[at++] = (unsigned long)(a << 24 | r << 16 | g << 8 | b);
+				}
+		}
+		cairo_surface_destroy(sf);
+	}
+	XChangeProperty(dpy, win, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32, PropModeReplace,
+		(unsigned char *)data, (int)n);
+	free(data);
+}
+
 static void
 setup_x(void)
 {
@@ -4972,6 +5156,7 @@ setup_x(void)
 	}
 	snprintf(title, sizeof title, "pinsel - %s", server);
 	XStoreName(dpy, win, title);
+	set_wm_icon();
 	a_wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
 	a_wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
 	XSetWMProtocols(dpy, win, &a_wm_delete, 1);
@@ -5145,8 +5330,8 @@ main(int argc, char **argv)
 			case SelectionClear: if(ev.xselectionclear.selection == a_clip) clip_owned = 0; break;
 			case MotionNotify: motion(&ev.xmotion); break;
 			case LeaveNotify: mx = my = -1; break;
-			case FocusIn: if(xic) XSetICFocus(xic); break;
-			case FocusOut: if(xic) XUnsetICFocus(xic); break;
+			case FocusIn: if(xic) XSetICFocus(xic); win_focused = 1; break;
+			case FocusOut: if(xic) XUnsetICFocus(xic); if(ev.xfocus.detail != NotifyInferior) win_focused = 0; break;
 			case SelectionNotify: selection(&ev.xselection); break;
 			case ClientMessage:
 				if(ev.xclient.message_type == a_wm_protocols && (Atom)ev.xclient.data.l[0] == a_wm_delete) quit();
