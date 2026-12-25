@@ -14,6 +14,11 @@ window at 96 dpi and at 290.
 pinsel [-s host:port] [-f font] [-o directory] [prompt]
 ```
 
+![pinsel: an edit with two reference pictures named in the prompt](screenshots/main.png)
+
+*An edit with two reference pictures (made with qi as well): the prompt names them `<image1>`
+and `<image2>`, highlighted, and the line under it shows which picture each name is.*
+
 ## What it shows
 
 The rows are the request. A server that answers `/qi/v1/capabilities` says what its model
@@ -22,41 +27,92 @@ WebUI fields and the server's own sampler and scheduler lists.
 
 | section | rows |
 |---|---|
-| prompt | prompt, negative (multi-line; Shift+Enter breaks a line) |
-| image | size (left/right steps it, or type `1280x720`), aspect, pixels, batch |
+| prompt | prompt, negative (multi-line; C-j or S-RET breaks a line) |
+| image | size (C-b / C-f steps it, or type `1280x720`), aspect, pixels, batch |
 | sampling | steps, cfg, seed (r draws one, x makes it random), sampler, scheduler, eta, flow shift, rng, sampler rng |
-| edit | references (up to the model's limit), init picture and strength, mask and invert |
+| edit | references (up to the model's limit), init picture (the size takes its shape) and strength, mask and invert |
 | hires | hires fix, scale, steps, strength |
 | more | system prompt, sampler args |
 
-Pictures come from files (Ctrl+O with Tab completion), from xfiles or any other
-drag-and-drop source, or from the session itself (Ctrl+E makes the shown picture a
-reference, Ctrl+I the init picture). Imlib2 decodes them, so pinsel opens whatever feh
-opens - PNG, JPEG, HEIC/HEIF, AVIF, WebP, TIFF, GIF, SVG, ... - and sends the server a
-lossless PNG of the pixels, so any server that reads PNG takes any of them.
+Pictures come from files (C-c r, C-c i, C-c m, with completion), from xfiles or any other
+drag-and-drop source, or from the session itself (C-c R makes the shown picture a reference,
+C-c I the init picture). Imlib2 decodes them, so pinsel opens whatever feh opens - PNG, JPEG,
+HEIC/HEIF, AVIF, WebP, TIFF, GIF, SVG, ... - and sends the server a lossless PNG of the
+pixels, so any server that reads PNG takes any of them.
 
 While a picture is being made the status bar counts the steps, the seconds a step and the
 time left, and the canvas shows the server's preview of each step. Results keep the
-request that made them: Ctrl+R puts a picture's settings back into the rows. Ctrl+S saves the
+request that made them: C-c s puts a picture's settings back into the rows. C-x C-s saves the
 PNG as the server sent it (qi-serve writes the settings into it, as WebUI does).
+
+## Reference pictures in the prompt
+
+The model sees the pictures on the references row as `<image1>`, `<image2>`, ... in the
+order of the row, and the prompt names them so:
+
+```
+Put the cat from <image1> on the sofa in <image2>
+```
+
+- `C-c 1` ... `C-c 9` type a name at the caret, and `C-c '` picks one by its file.
+- Dragging a reference's thumbnail onto the prompt drops its name where you let go.
+- Picture files dropped on the prompt from a file manager become references and are named
+  where they fall.
+- In the prompt, names show in blue, or in red when that picture is not there. A line under
+  the prompt lists every reference and whether the prompt names it.
+- `M-<up>` / `M-<down>` move a reference, and the names in the prompt follow. Removing a
+  reference takes its name out and renumbers the rest.
+
+## Painting a mask
+
+![painting the mask on the init picture](screenshots/mask.png)
+
+With an init picture, `C-c M` paints the mask on it:
+- The left button paints the part to repaint, shown in red; the right button (or shift) erases.
+- `[` `]` or ctrl+wheel size the brush, and `C-/` undoes a stroke.
+- The wheel zooms and the middle button pans.
+
+`C-c M` or Esc ends it, and the mask row then holds the painted mask. `C-c m` loads a mask
+file instead (white is repainted).
+
+![the painted part repainted: a black cat instead of the ginger one, the room untouched](screenshots/inpaint.png)
 
 ## Keys
 
-F1 in the window lists them. The ones that matter:
+The keys are emacs's.
+- `F1` (or `C-h ?`) opens a help pane beside the picture. It explains the focused row, the
+  reference pictures and the mask, and lists every command with its keys.
+- `M-x` runs any command by name, with completion. Every row has a command, `set-steps`,
+  `set-sampler`, `toggle-hires-fix` ..., and choices complete in the minibuffer.
+- `C-h k` tells what a key does, and `C-h f` what a command does.
+- After a prefix key (`C-x`, `C-c`, `C-h`) the keys that may follow are listed.
+- `C-x C-=` / `C-x C--` make the letters, and with them the whole window, larger or smaller.
+
+![the help pane: the focused row, the reference pictures, the mask and every key](screenshots/help.png)
+
+![M-x: every command and every row by name, with completion](screenshots/mx.png)
 
 | | |
 |---|---|
-| Ctrl+Enter | paint |
-| Esc | stop the painting (again: stop waiting for the server); close a prompt |
-| Tab, Shift+Tab | next, previous row (Up/Down outside the prompts) |
-| Left, Right | change a value (Shift: ten times) |
-| Delete | a row's default; remove a picture |
-| Ctrl+O | add a picture to the row (references, init, mask) |
-| [ ] | previous, next picture |
-| Ctrl+R / Ctrl+E / Ctrl+I | settings / reference / init picture from the shown one |
-| Ctrl+S, Ctrl+Shift+S | save, save as |
-| wheel, + - 0 1, middle drag | zoom, fit, 100 %, pan (the keys not on a number row, where they type) |
+| C-c C-c, C-RET | paint |
+| C-c C-k, Esc | stop the painting (again: stop waiting for the server) |
+| C-g | quit a prefix, the minibuffer, a typed number, the mark |
+| TAB, S-TAB, C-n, C-p | next, previous row (in text: line) |
+| C-f, C-b (Right, Left) | in text a character; on a value row the next / previous value (M-f, M-b: ten) |
+| C-a C-e M-f M-b M-< M-> | line start / end, words, start / end of the text |
+| C-d, DEL, M-d, M-DEL, C-k | delete, kill; kills go to the clipboard |
+| C-SPC, C-w, M-w, C-y, C-x h | mark, kill / copy the region, yank, mark the whole row |
+| C-/, C-? | undo, redo (painting the mask: a stroke) |
+| C-c r, C-c i, C-c m, C-x C-f | add a reference, set the init picture, load a mask, a file for the row |
+| C-c 1 ... C-c 9 | name a reference in the prompt |
+| C-c M | paint the mask on the init picture |
+| M-p, M-n ([ ]) | previous, next picture |
+| C-c s, C-c R, C-c I | settings / reference / init picture from the shown one |
+| C-c n, C-c x | new seed, random seed |
+| C-x C-s, C-x C-w | save, save as |
+| wheel, + - 0 1, C-l, middle drag | zoom, fit, 100 %, pan (the keys not on a number row, where they type) |
 | F5 | ask the server again |
+| C-x C-c | quit |
 
 ## Building
 

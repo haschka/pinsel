@@ -1,4 +1,4 @@
-.TH PINSEL 1 2026-12-24 "pinsel 1.0"
+.TH PINSEL 1 2026-12-25 "pinsel 1.0"
 .SH NAME
 pinsel \- paint with an image model behind a WebUI-style API
 .SH SYNOPSIS
@@ -30,45 +30,153 @@ The server (default localhost:7860).
 A pango font description (default "DejaVu Sans Mono 8").
 .TP
 .BI \-o " directory"
-Where Ctrl+S saves pictures (default: the current directory).
+Where C-x C-s saves pictures (default: the current directory).
 .TP
 .I prompt
 The initial prompt.
 .SH KEYS
+The keys are emacs's.
+.B F1
+(or
+.BR "C-h ?" )
+opens a help pane with the focused row's explanation, the reference pictures, the mask and
+every command with its keys;
+.B M-x
+runs any command by name, with completion, among them
+.BI set- row
+for every row;
+.B C-h k
+and
+.B C-h f
+describe a key and a command. After a prefix key the keys that may follow are listed.
 .TP
-.B Ctrl+Enter
+.B C-c C-c, C-RET
 Paint.
 .TP
-.B Esc
-Stop the painting: the server is asked to stop and answers with what it has; a second Esc,
-or no answer within 10 s, stops waiting for it. Also closes a prompt, leaves a field.
+.B C-c C-k, Esc
+Stop the painting: the server is asked to stop and answers with what it has; again, or no
+answer within 10 s, stops waiting for it. Esc also leaves mask painting and the help.
 .TP
-.B Tab, Shift+Tab, Up, Down
-Move between rows.
+.B C-g
+Quit a prefix, the minibuffer, a typed number or the mark.
 .TP
-.B Left, Right
-Change a value; Shift changes it ten times as much.
+.B TAB, S-TAB, C-n, C-p
+Next, previous row; in a text row, the next or previous line.
 .TP
-.B Delete
-Restore a row's default, remove a picture.
+.B C-f, C-b, M-f, M-b
+In text: characters and words. On a value row: the next or previous value (M-: ten steps).
 .TP
-.B Ctrl+O
-Add a picture file to the references, init or mask row (Tab completes paths).
+.B C-a, C-e, M-<, M->, C-d, DEL, M-d, M-DEL, C-k, C-SPC, C-w, M-w, C-y, C-x h, C-t, M-u, M-l, M-c
+Emacs's editing; kills go to the clipboard, C-y pastes it.
 .TP
+.B C-/, C-?
+Undo, redo (while painting the mask: a stroke).
+.TP
+.B C-c r, C-c i, C-c m, C-x C-f
+Add a reference picture, set the init picture, load a mask, a file for the focused picture row.
+.TP
+.B C-c 1 ... C-c 9, C-c \(aq
+Name a reference picture in the prompt:
+.BR <image1> ,
+.BR <image2> ...
+as the model sees them. Dragging a reference's thumbnail onto the prompt, or dropping picture
+files on it, does the same where they fall.
+.B M-<up>
+and
+.B M-<down>
+move a reference; the names in the prompt follow.
+.TP
+.B C-c M
+Paint the mask on the init picture: the left button paints what is repainted, the right
+button erases,
 .B [ ]
+size the brush.
+.TP
+.B M-p, M-n, [ ]
 Previous, next picture of the session.
 .TP
-.B Ctrl+R, Ctrl+E, Ctrl+I
+.B C-c s, C-c R, C-c I
 Take the shown picture's settings; make it a reference; make it the init picture.
 .TP
-.B Ctrl+S, Ctrl+Shift+S
+.B C-c n, C-c x
+A new seed; a random seed per painting.
+.TP
+.B C-x C-s, C-x C-w
 Save, save as.
 .TP
-.B + \- 0 1
+.B + \- 0 1, C-l
 Zoom in, out, fit, 100 %; not on a number row, where they start a number.
 .TP
+.B C-x C-=, C-x C--, C-x C-0
+Larger, smaller, normal letters (and everything with them).
+.TP
+.B F5
+Ask the server again.
+.TP
+.B C-x C-c
+Quit.
+.SH REFERENCE PICTURES
+The pictures on the references row are shown to the model before the prompt, labelled
+.BR <image1> ,
+.BR <image2> ,
+\&... in the order of the row, and the prompt names them so, for example
+.IP
+Put the cat from <image1> on the sofa in <image2>
+.PP
+.B C-c 1
+\&...
+.B C-c 9
+type a name at the caret and
+.B C-c \(aq
+picks one by its file. A reference's thumbnail dragged onto the prompt, or picture files
+dropped on it from a file manager, are named where they fall (dropped files are added to the
+references first). The prompt shows names in blue, and in red when no such picture is there;
+a line under it lists every reference and whether the prompt names it.
+.B M-<up>
+and
+.B M-<down>
+move the selected reference and the names in the prompt follow; removing a reference takes
+its name out of the prompt and renumbers the rest. Without an init picture the size takes the
+last reference's shape.
+.SH THE MASK
+An init picture (img2img) sets the size to its shape, in sides of 32, at most the pixels row's
+count. With an init picture the mask says what is repainted.
+.B C-c M
+paints it on the init picture: the left button paints (shown red: repainted), the right
+button or shift erases,
+.B [ ]
+or ctrl+wheel size the brush,
+.B C-/
+undoes a stroke, the wheel zooms and the middle button pans.
+.B C-c M
+or Esc ends it; the mask row holds the painted mask after every stroke.
+.B C-c m
+loads a mask file instead: white is repainted, black kept;
+.B invert mask
+swaps them. The commands
+.BR mask-fill ,
+.B mask-erase-all
+and
+.B mask-negate
+(by M-x) work on the whole mask.
+.SH HELP
 .B F1
-All keys.
+opens a pane beside the picture: the focused row explained, the reference pictures, the mask
+and every command with its keys; the wheel over it or
+.B C-M-v
+scrolls it.
+.B C-h r
+opens it at the reference pictures. Every command has a name, and
+.B M-x
+runs it with completion (TAB completes, C-n and C-p choose, RET runs); each row has one,
+.BR set-steps ,
+.BR set-sampler ,
+.BR toggle-hires-fix ,
+\&..., whose choices complete in the minibuffer. Letters, and everything measured in them,
+grow and shrink with
+.B C-x C-=
+and
+.BR "C-x C--" .
 .SH FILES
 Pictures are decoded with Imlib2, so every format its loaders read is accepted.
 .SH SEE ALSO

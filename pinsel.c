@@ -67,8 +67,7 @@ static const Color
 	c_sel_fill = RGBA(0x66ccff, 0.12),
 	c_busy     = RGB(0xffff66),
 	c_error    = RGB(0xff6666),
-	c_ok       = RGB(0x66ff66),
-	c_shade    = RGBA(0x000000, 0.6);
+	c_ok       = RGB(0x66ff66);
 
 static const char *server = DEFAULT_SERVER, *font_name = DEFAULT_FONT, *outdir = ".";
 
@@ -356,7 +355,8 @@ typedef struct {
 	int kind;
 	const char *key, *label, *help;
 	Buf text;                  /* F_TEXT, F_LINE; and the typed form of numbers while editing */
-	size_t caret;
+	size_t caret, mark;        /* the region is between them while mark_on */
+	int mark_on;
 	double v, lo, hi, step;    /* numbers; F_FLOAT with v NAN shows "default" */
 	long long seed;            /* F_SEED, -1 random: a double would round seeds above 2^53 */
 	int digits, nan_ok;
@@ -427,10 +427,10 @@ fields_init(void)
 	static const char *srngs[] = { "same", "cuda", "cpu", "std_default" };
 	static const char *samplers[] = { "euler" }, *scheds[] = { "default" };
 	field(K_S_PROMPT, F_SECTION, NULL, "prompt", NULL);
-	field(K_PROMPT, F_TEXT, "prompt", "prompt", "what to draw - Shift+Enter starts a new line");
+	field(K_PROMPT, F_TEXT, "prompt", "prompt", "what to draw; reference pictures are <image1>, <image2>... (C-c 1 types one); C-j a new line");
 	field(K_NEG, F_TEXT, "negative_prompt", "negative", "what to steer away from (empty: the model's blank)");
 	field(K_S_IMAGE, F_SECTION, NULL, "image", NULL);
-	field(K_SIZE, F_SIZE, NULL, "size", "left/right steps the size, or type 1280x720");
+	field(K_SIZE, F_SIZE, NULL, "size", "C-b / C-f (or Left / Right) step the size, or type 1280x720");
 	F[K_SIZE].w = F[K_SIZE].h = 1024;
 	field(K_ASPECT, F_CHOICE, NULL, "aspect", "the size keeps its pixel count and takes this shape");
 	choices_set(&F[K_ASPECT], aspects, (int)(sizeof aspects / sizeof *aspects), "1:1");
@@ -443,16 +443,16 @@ fields_init(void)
 	number(K_STEPS, 40, 1, 200, 1, 0); /* the maker's pipeline: 40 steps, no guidance */
 	field(K_CFG, F_FLOAT, "cfg_scale", "cfg", "guidance: 1 (the model's default) is none; a negative prompt needs more");
 	number(K_CFG, 1, 1, 30, 0.5, 1);
-	field(K_SEED, F_SEED, "seed", "seed", "r draws a new seed, x toggles random per request, or type a number");
+	field(K_SEED, F_SEED, "seed", "seed", "r (C-c n) draws a new seed, x (C-c x) random per painting, or type a number");
 	F[K_SEED].seed = 42;
 	field(K_SAMPLER, F_CHOICE, "sampler_name", "sampler", "the integrator");
 	choices_set(&F[K_SAMPLER], samplers, 1, NULL);
 	field(K_SCHED, F_CHOICE, "scheduler", "scheduler", "the sigma schedule");
 	choices_set(&F[K_SCHED], scheds, 1, NULL);
-	field(K_ETA, F_FLOAT, "eta", "eta", "noise of the stochastic samplers; Delete restores the default");
+	field(K_ETA, F_FLOAT, "eta", "eta", "noise of the stochastic samplers; C-d restores the default");
 	number(K_ETA, NAN, 0, 2, 0.05, 2);
 	F[K_ETA].nan_ok = 1;
-	field(K_SHIFT, F_FLOAT, "flow_shift", "flow shift", "timestep shift; Delete restores the model's");
+	field(K_SHIFT, F_FLOAT, "flow_shift", "flow shift", "timestep shift; C-d restores the model's");
 	number(K_SHIFT, NAN, 0.1, 20, 0.1, 1);
 	F[K_SHIFT].nan_ok = 1;
 	field(K_RNG, F_CHOICE, "rng", "rng", "the noise generator: cuda matches torch on a GPU");
@@ -460,13 +460,13 @@ fields_init(void)
 	field(K_SRNG, F_CHOICE, "sampler_rng", "sampler rng", "the generator of the samplers' own noise");
 	choices_set(&F[K_SRNG], srngs, 4, "same");
 	field(K_S_EDIT, F_SECTION, NULL, "edit", NULL);
-	field(K_REFS, F_REFS, "extra_images", "references", "Ctrl+O adds a picture, or drop files here; Delete removes");
+	field(K_REFS, F_REFS, "extra_images", "references", "the model sees them as <image1>, <image2>... name them so in the prompt; C-c r adds, C-d removes");
 	F[K_REFS].maxpics = MAX_REFS;
-	field(K_INIT, F_IMAGE, "init_images", "init", "start from this picture instead of noise (Ctrl+O, drop, Delete)");
+	field(K_INIT, F_IMAGE, "init_images", "init", "start from this picture instead of noise (C-c i or drop; C-d removes)");
 	F[K_INIT].maxpics = 1;
 	field(K_STRENGTH, F_FLOAT, "denoising_strength", "strength", "how far from the init picture: 0 keeps it, 1 ignores it");
 	number(K_STRENGTH, 0.75, 0, 1, 0.05, 2);
-	field(K_MASK, F_IMAGE, "mask", "mask", "white is repainted, black kept (Ctrl+O, drop, Delete)");
+	field(K_MASK, F_IMAGE, "mask", "mask", "white is repainted, black kept (C-c m or drop; C-d removes)");
 	F[K_MASK].maxpics = 1;
 	field(K_INVERT, F_BOOL, "inpainting_mask_invert", "invert mask", "repaint the black instead");
 	field(K_S_HIRES, F_SECTION, NULL, "hires", NULL);
@@ -486,6 +486,102 @@ fields_init(void)
 	field(K_S_MORE, F_SECTION, NULL, "more", NULL);
 	field(K_SYSTEM, F_LINE, "system_prompt", "system", "the text encoder's system turn (empty: the model's)");
 	field(K_SARGS, F_LINE, "sampler_args", "sampler args", "k=v,k=v passed to the sampler and scheduler");
+}
+
+/* the name of a row in M-x set-<name> (toggle-<name> for a switch), and the longer text the
+ * help pane shows for it */
+static const char *const field_cmd[NFIELDS] = {
+	[K_PROMPT] = "prompt", [K_NEG] = "negative-prompt", [K_SIZE] = "size", [K_ASPECT] = "aspect",
+	[K_PIXELS] = "pixels", [K_BATCH] = "batch", [K_STEPS] = "steps", [K_CFG] = "cfg", [K_SEED] = "seed",
+	[K_SAMPLER] = "sampler", [K_SCHED] = "scheduler", [K_ETA] = "eta", [K_SHIFT] = "flow-shift", [K_RNG] = "rng",
+	[K_SRNG] = "sampler-rng", [K_REFS] = "references", [K_INIT] = "init-picture", [K_STRENGTH] = "strength",
+	[K_MASK] = "mask", [K_INVERT] = "invert-mask", [K_HIRES] = "hires-fix", [K_HR_UPSCALER] = "hires-upscaler",
+	[K_HR_SCALE] = "hires-scale", [K_HR_STEPS] = "hires-steps", [K_HR_STRENGTH] = "hires-strength",
+	[K_SYSTEM] = "system-prompt", [K_SARGS] = "sampler-args",
+};
+
+static const char *const field_doc[NFIELDS] = {
+	[K_PROMPT] = "What to draw, in plain sentences; the model reads lettering in quotes (\"Merry Christmas\") "
+		"and paints it. With reference pictures, name them as the model sees them: <image1>, <image2>... "
+		"in the order of the references row (C-c 1 ... C-c 9 type them). The line under the prompt shows "
+		"which ones it names. C-j or S-RET starts a new line, RET goes to the next row.",
+	[K_NEG] = "What to steer away from. It is used only with guidance: at cfg 1 (the model's default) "
+		"there is no guidance and the negative prompt does nothing - raise cfg to 3-5 for it.",
+	[K_SIZE] = "The picture's width and height in pixels. C-f / C-b (Right / Left) step it in its shape, "
+		"S-Right / S-Left four times as far; or type 1280x720 and RET. aspect and pixels follow it.",
+	[K_ASPECT] = "The shape. Changing it keeps the pixel count; the sizes are the model's own for each shape.",
+	[K_PIXELS] = "The pixel count. 1 MP is the model's default; 4 MP gives its native 2K sizes and takes "
+		"about five times as long.",
+	[K_BATCH] = "How many pictures one painting makes; their seeds count up from the seed row. M-p / M-n "
+		"step through them afterwards.",
+	[K_STEPS] = "Denoising steps. 40 is the maker's default; fewer is faster and rougher.",
+	[K_CFG] = "Classifier-free guidance. 1 is none, as the maker's pipeline runs; above 1 each step runs "
+		"twice (twice as long) and the negative prompt takes effect.",
+	[K_SEED] = "The starting noise. The same seed and settings give the same picture. r (or C-c n) draws "
+		"a new one, x (or C-c x) makes it random for every painting, or type a number.",
+	[K_SAMPLER] = "The integrator that walks from noise to the picture. euler is the maker's.",
+	[K_SCHED] = "How the noise level falls over the steps. default is the model's own.",
+	[K_ETA] = "How much fresh noise the stochastic (ancestral, sde) samplers add each step. C-d: default.",
+	[K_SHIFT] = "Shifts the schedule toward high noise. Empty (C-d) uses the model's own, which follows "
+		"the picture size.",
+	[K_RNG] = "The noise generator. cuda gives the same noise as torch on a GPU for the same seed.",
+	[K_SRNG] = "The generator of the samplers' own noise; same uses the rng row's.",
+	[K_REFS] = "Pictures the model looks at while it paints: people, objects, styles or scenes to take "
+		"from. The model sees them as <image1>, <image2>... in the order of this row; write those names "
+		"in the prompt, for example \"the cat from <image1> asleep on the sofa of <image2>\". "
+		"C-c r (or C-x C-f here) adds a file, drop files from a file manager, C-c R takes the picture on "
+		"the canvas; C-b / C-f select one, C-d removes it. Without an init picture the size takes the "
+		"last reference's shape.",
+	[K_INIT] = "img2img: the painting starts from this picture instead of from noise; strength says how "
+		"far it may go; the size takes its shape. Unlike a reference it is not named in the prompt.",
+	[K_STRENGTH] = "With an init picture: 0 keeps it, 1 ignores it, 0.5-0.75 restyles it.",
+	[K_MASK] = "With an init picture: only the white part is repainted, the black part is kept "
+		"(invert mask swaps them).",
+	[K_INVERT] = "Repaint the black part of the mask instead of the white.",
+	[K_HIRES] = "Paint at the size, enlarge by scale, then paint again over it with a few steps: more "
+		"detail at large sizes.",
+	[K_HR_UPSCALER] = "How the first picture is enlarged before the second pass.",
+	[K_HR_SCALE] = "How much larger the second pass is.",
+	[K_HR_STEPS] = "Steps of the second pass; 0 uses the steps row.",
+	[K_HR_STRENGTH] = "How much the second pass may change the enlarged picture.",
+	[K_SYSTEM] = "The text encoder's system turn; empty uses the model's.",
+	[K_SARGS] = "Extra k=v,k=v settings passed to the sampler and scheduler.",
+};
+
+/* which <imageN> a prompt names: <image2>, image 2, picture 2 (any case); bit N-1 of the mask,
+ * and the largest N named (or 0) */
+typedef void (*span_fn)(void *u, size_t from, size_t to, int n);
+
+static int
+named_refs_spans(const char *s, unsigned long long *mask, span_fn fn, void *u)
+{
+	int top = 0;
+	*mask = 0;
+	for(const char *p = s; *p; p++) {
+		const char *w, *b = p;
+		char *e;
+		long v;
+		if(!g_ascii_strncasecmp(p, "image", 5)) w = p + 5;
+		else if(!g_ascii_strncasecmp(p, "picture", 7)) w = p + 7;
+		else continue;
+		if(p > s && g_ascii_isalpha(p[-1])) continue;
+		while(*w == ' ' || *w == '_' || *w == '#') w++;
+		if(!g_ascii_isdigit(*w)) continue;
+		v = strtol(w, &e, 10);
+		if(v < 1 || v > 64) continue;
+		if(b > s && b[-1] == '<' && *e == '>') b--, e++;
+		*mask |= 1ull << (v - 1);
+		if(v > top) top = (int)v;
+		if(fn) fn(u, (size_t)(b - s), (size_t)(e - s), (int)v);
+		p = e - 1;
+	}
+	return top;
+}
+
+static int
+named_refs(const char *s, unsigned long long *mask)
+{
+	return named_refs_spans(s, mask, NULL, NULL);
 }
 
 /* a side length the server takes: the nearest multiple, inside [multiple, max]; NaN gives the
@@ -811,6 +907,23 @@ size_from_reference(void)
 	shape_from_size();
 }
 
+/* an init picture: the size takes its shape, at its own pixel count up to the pixels row's,
+ * in sides of 32 (the VAE's encoder) */
+static void
+size_from_init(void)
+{
+	const Field *r = &F[K_INIT];
+	Field *s = &F[K_SIZE];
+	const int m = size_multiple > 32 ? size_multiple : 32;
+	double a, px;
+	if(!r->npics || r->pics[0].w <= 0 || r->pics[0].h <= 0) return;
+	px = fmin((double)r->pics[0].w * r->pics[0].h, pixels_v[F[K_PIXELS].ch] * 1024 * 1024);
+	a = (double)r->pics[0].w / r->pics[0].h;
+	s->w = size_snap(lround(sqrt(px * a) / m) * m);
+	s->h = size_snap(lround(sqrt(px / a) / m) * m);
+	shape_from_size();
+}
+
 
 static void
 strv_free(char **v, int n)
@@ -1117,7 +1230,19 @@ start_job(void)
 		set_message(&c_error, "no server - F5 asks %s again", server);
 		return;
 	}
+	int snapped = 0;
 	job_clear();
+	/* an init picture goes through the VAE's encoder, which takes sides of 32 (qi refuses
+	 * others); the size row shows what is sent */
+	if(F[K_INIT].npics && !F[K_INIT].hidden && (F[K_SIZE].w % 32 || F[K_SIZE].h % 32)) {
+		const int m = size_multiple > 32 ? size_multiple : 32;
+		const int ow = F[K_SIZE].w, oh = F[K_SIZE].h;
+		F[K_SIZE].w = (int)fmax(m, round(ow / (double)m) * m);
+		F[K_SIZE].h = (int)fmax(m, round(oh / (double)m) * m);
+		shape_from_size();
+		set_message(&c_dim, "%d × %d is %d × %d with an init picture (sides of 32)", ow, oh, F[K_SIZE].w, F[K_SIZE].h);
+		snapped = 1;
+	}
 	o = request_json(1);
 	job.body = xstrdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
 	json_object_put(o);
@@ -1145,7 +1270,7 @@ start_job(void)
 	pthread_mutex_unlock(&lock);
 	pic_free(&live);
 	state = S_BUSY;
-	message[0] = 0;
+	if(!snapped) message[0] = 0;
 	if(pthread_create(&t, NULL, job_thread, NULL)) {
 		pthread_mutex_lock(&lock);
 		job.running = 0;
@@ -1175,7 +1300,7 @@ cancel_job(void)
 	job.cancel = 1;
 	job.t_cancel = now();
 	if(!pthread_create(&t, NULL, interrupt_thread, NULL)) pthread_detach(t);
-	set_message(&c_busy, "cancelling - Esc again stops waiting");
+	set_message(&c_busy, "cancelling - Esc (or C-c C-k) again stops waiting");
 }
 
 static void zoom_fit(void);
@@ -1267,7 +1392,7 @@ finish_job(void)
 	state = S_DONE;
 	zoom_fit();
 	set_message(&c_ok, "%d picture%s in %.1f s%s%s", got, got > 1 ? "s" : "", secs,
-		stopped ? " - stopped" : "", got > 1 ? " - [ ] steps through them" : "");
+		stopped ? " - stopped" : "", got > 1 ? " - M-p M-n step through them" : "");
 out:
 	job_clear();
 }
@@ -1280,15 +1405,27 @@ static XIM xim;
 static XIC xic;
 static cairo_surface_t *surface;
 static PangoContext *pctx;
-static PangoLayout *layout, *wrap;   /* single line / wrapped */
+static PangoLayout *layout, *wrap, *hlay;   /* single line / wrapped / the help pane */
 static PangoFontMap *fontmap;
 static int win_w = 1400, win_h = 900;
+static double dpi0, ui_scale = 1;   /* Xft.dpi (or -d), and C-x C-= / C-x C-- */
 static double dpi = 96, line_h, char_w, row_h, bar_h, pad, lw;
 static double panel_w, label_w, label_w0, thumb_h, strip_h, panel_scroll;
-static int help_open;
+static int help_open, help_to_refs;
+static double help_scroll;
+/* dragging a reference's thumbnail onto the prompt types its <imageN> there */
+static int drag_ref = -1, drag_x, drag_y;
 static Atom a_clip, a_utf8, a_targets, a_incr, a_wm_protocols, a_wm_delete, a_xdnd_aware, a_xdnd_enter, a_xdnd_position,
 	a_xdnd_status, a_xdnd_drop, a_xdnd_finished, a_xdnd_selection, a_xdnd_action_copy, a_uri_list,
 	a_pinsel_paste;
+
+/* painting the mask (C-c M): see "mask painting" */
+static int mask_mode, stroke;  /* stroke: 1 painting, -1 erasing, 0 none */
+static cairo_surface_t *mask_a8;
+static double brush, stroke_x, stroke_y;
+static char pending[64];       /* a prefix key typed: C-x, C-c, C-h */
+static int describing;         /* C-h k: the next key is described, not run */
+static void mask_check(void);
 
 /* canvas view */
 static double zoom = 1, ox, oy;
@@ -1296,14 +1433,29 @@ static int fitted = 1;
 static int mx = -1, my = -1, drag_pan, pan_x0, pan_y0;
 static double pan_ox0, pan_oy0;
 
-/* a prompt in the status bar (Ctrl+O, Ctrl+Shift+S), nebu style */
+/* the minibuffer: a prompt in the status bar, nebu style, with emacs completion above it */
+enum { P_PATH, P_SAVE, P_COMMAND, P_DESCRIBE, P_VALUE, P_IMGREF };
 static struct {
-	int open;
+	int open, kind;
 	const char *label;
+	char labelbuf[64];
 	Buf text;
-	size_t caret;
-	int target;                /* the field a path goes to, or -1 to save */
+	size_t caret, mark;
+	int mark_on;
+	int target;                /* P_PATH and P_VALUE: the field */
+	int sel, top;              /* the chosen candidate (-1 none), the first one shown */
 } prompt;
+
+typedef struct { char name[PATH_MAX]; char note[256]; int id; } Cand;
+#define MAX_CAND 512
+static Cand cand[MAX_CAND];
+static int ncand;
+
+static double
+help_w(void)
+{
+	return help_open ? round(fmin(fmax(char_w * 46, win_w * 0.3), win_w * 0.45)) : 0;
+}
 
 static double
 canvas_x(void)
@@ -1314,7 +1466,7 @@ canvas_x(void)
 static double
 canvas_w(void)
 {
-	return win_w - panel_w;
+	return win_w - panel_w - help_w();
 }
 
 static double
@@ -1386,13 +1538,57 @@ chip(cairo_t *cr, const char *s, double x, double y, double h, const Color *fg, 
 	return w;
 }
 
-/* wrapped text (the prompts): its height, drawn if cr; the caret's position if caret >= 0 */
+static PangoAttribute *
+attr_range(PangoAttribute *a, size_t from, size_t to)
+{
+	a->start_index = (guint)from;
+	a->end_index = (guint)to;
+	return a;
+}
+
+#define PCOL(c) (guint16)((c).r * 65535), (guint16)((c).g * 65535), (guint16)((c).b * 65535)
+
+static void
+ref_span(void *u, size_t from, size_t to, int n)
+{
+	PangoAttrList *l = u;
+	const int there = !F[K_REFS].hidden && n <= F[K_REFS].npics;
+	pango_attr_list_insert(l, attr_range(pango_attr_foreground_new(PCOL(there ? c_accent : c_error)), from, to));
+	pango_attr_list_insert(l, attr_range(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE), from, to));
+}
+
+/* the colours of a text row: its <imageN> names (blue: on the references row, red: not), and the
+ * region while the mark is set */
+static PangoAttrList *
+text_attrs(int k)
+{
+	PangoAttrList *l = pango_attr_list_new();
+	const Field *f = &F[k];
+	unsigned long long m;
+	if(k == K_PROMPT || k == K_NEG) named_refs_spans(buf_str(&f->text), &m, ref_span, l);
+	if(f->mark_on && k == focus && f->mark != f->caret) {
+		size_t a = f->mark < f->caret ? f->mark : f->caret, b = f->mark < f->caret ? f->caret : f->mark;
+		static const Color reg = RGB(0x245a75);
+		if(b > f->text.n) b = f->text.n;
+		pango_attr_list_insert(l, attr_range(pango_attr_background_new(PCOL(reg)), a, b));
+	}
+	return l;
+}
+
+/* wrapped text (the prompts): its height, drawn if cr; the caret's position if caret >= 0;
+ * k >= 0: that row's colours */
 static double
-wrapped(cairo_t *cr, const char *s, double x, double y, double w, const Color *c, long caret, int show_caret)
+wrapped_k(cairo_t *cr, const char *s, double x, double y, double w, const Color *c, long caret, int show_caret, int k)
 {
 	int tw, th;
 	pango_layout_set_width(wrap, (int)(w * PANGO_SCALE));
 	pango_layout_set_text(wrap, *s ? s : " ", -1);
+	if(k >= 0 && cr && *s) {
+		PangoAttrList *l = text_attrs(k);
+		pango_layout_set_attributes(wrap, l);
+		pango_attr_list_unref(l);
+	} else
+		pango_layout_set_attributes(wrap, NULL);
 	pango_layout_get_pixel_size(wrap, &tw, &th);
 	if(cr) {
 		if(*s) {
@@ -1407,7 +1603,14 @@ wrapped(cairo_t *cr, const char *s, double x, double y, double w, const Color *c
 				r.height / (double)PANGO_SCALE, &c_accent);
 		}
 	}
+	pango_layout_set_attributes(wrap, NULL);
 	return th + pad;
+}
+
+static double
+wrapped(cairo_t *cr, const char *s, double x, double y, double w, const Color *c, long caret, int show_caret)
+{
+	return wrapped_k(cr, s, x, y, w, c, caret, show_caret, -1);
 }
 
 static void
@@ -1431,6 +1634,40 @@ value_text(int k, char *buf, size_t n)
 	}
 }
 
+/* under the prompt, with reference pictures: which of them it names */
+static int
+refs_line_wanted(void)
+{
+	unsigned long long m;
+	return !F[K_REFS].hidden && (F[K_REFS].npics || named_refs(buf_str(&F[K_PROMPT].text), &m));
+}
+
+static void
+draw_refs_line(cairo_t *cr, double x, double y, double w)
+{
+	const Field *r = &F[K_REFS];
+	unsigned long long m;
+	const int top = named_refs(buf_str(&F[K_PROMPT].text), &m);
+	double at = 0;
+	char b[PATH_MAX + 32];
+	for(int i = 0; i < r->npics && at < w; i++) {
+		const int named = (int)(m >> i & 1);
+		snprintf(b, sizeof b, "<image%d>", i + 1);
+		at += draw_text(cr, b, x + at, y, w - at, 0, named ? &c_accent : &c_dim);
+		snprintf(b, sizeof b, "%s %s   ", named ? "" : " (not named)", r->pics[i].name);
+		at += draw_text(cr, b, x + at, y, w - at, 0, &c_dim);
+	}
+	for(int n = r->npics + 1; n <= top && at < w; n++)
+		if(m >> (n - 1) & 1) {
+			snprintf(b, sizeof b, "<image%d> is not there   ", n);
+			at += draw_text(cr, b, x + at, y, w - at, 0, &c_error);
+		}
+	if(r->npics && !(m & ((1ull << r->npics) - 1)) && at < w)
+		draw_text(cr, "- C-c 1 types a name", x + at, y, w - at, 0, &c_dim);
+	else if(!r->npics && at < w)
+		draw_text(cr, "- C-c r adds a reference picture", x + at, y, w - at, 0, &c_dim);
+}
+
 /* the height a field takes in the panel */
 static double
 field_height(int k)
@@ -1440,7 +1677,8 @@ field_height(int k)
 	switch(f->kind) {
 	case F_SECTION: return row_h + pad;
 	case F_TEXT:
-	case F_LINE: return fmax(row_h, wrapped(NULL, buf_str(&f->text), 0, 0, vw, NULL, -1, 0));
+	case F_LINE: return fmax(row_h, wrapped(NULL, buf_str(&f->text), 0, 0, vw, NULL, -1, 0)) +
+		(k == K_PROMPT && refs_line_wanted() ? row_h : 0);
 	case F_REFS: return row_h + f->npics * (thumb_h + pad);
 	case F_IMAGE: return f->npics ? thumb_h + pad : row_h;
 	default: return row_h;
@@ -1525,23 +1763,26 @@ draw_panel(cairo_t *cr)
 		}
 		draw_text(cr, f->label, x0 + pad, y, label_w - 2 * pad, 0, foc ? &c_accent : &c_dim);
 		switch(f->kind) {
-		case F_TEXT:
+		case F_TEXT: {
+			double th = row_h;
 			if(!f->text.n && !foc) draw_text(cr, k == K_NEG ? "(none)" : "(empty)", vx, y, vw, 0, &c_grid);
-			else wrapped(cr, buf_str(&f->text), vx, y, vw, &c_fg, (long)(f->caret < f->text.n ? f->caret : f->text.n), foc);
-			break;
+			else th = fmax(row_h, wrapped_k(cr, buf_str(&f->text), vx, y, vw, &c_fg, (long)(f->caret < f->text.n ? f->caret : f->text.n), foc, k));
+			if(k == K_PROMPT && refs_line_wanted()) draw_refs_line(cr, vx, y + th, vw);
+		} break;
 		case F_LINE:
 			if(!f->text.n && !foc) draw_text(cr, "(model default)", vx, y, vw, 0, &c_grid);
 			else wrapped(cr, buf_str(&f->text), vx, y, vw, &c_fg, (long)(f->caret < f->text.n ? f->caret : f->text.n), foc);
 			break;
 		case F_REFS:
 			if(!f->npics)
-				draw_text(cr, foc ? "Ctrl+O or drop pictures" : "(none)", vx, y, vw, 0, foc ? &c_dim : &c_grid);
+				draw_text(cr, foc ? "C-c r (or RET) adds a picture, or drop files here" : "(none)", vx, y, vw, 0, foc ? &c_dim : &c_grid);
 			else
-				draw_text(cr, (snprintf(buf, sizeof buf, "%d of %d", f->npics, f->maxpics), buf), vx, y, vw, 0, &c_text);
+				draw_text(cr, (snprintf(buf, sizeof buf, "%d of %d%s", f->npics, f->maxpics,
+					foc ? " - RET or a drag names one in the prompt" : " - the prompt names them <imageN>"), buf), vx, y, vw, 0, &c_text);
 			for(int i = 0; i < f->npics; i++) {
 				double ty = y + row_h + i * (thumb_h + pad);
 				draw_thumb(cr, &f->pics[i], vx, ty, thumb_h, thumb_h * 2);
-				snprintf(buf, sizeof buf, "%d  %s", i + 1, f->pics[i].name);
+				snprintf(buf, sizeof buf, "<image%d>  %s", i + 1, f->pics[i].name);
 				draw_text(cr, buf, vx + thumb_h * 2 + pad, ty, vw - thumb_h * 2 - pad, 0, foc && f->cur == i ? &c_accent : &c_text);
 				snprintf(buf, sizeof buf, "%d × %d", f->pics[i].w, f->pics[i].h);
 				draw_text(cr, buf, vx + thumb_h * 2 + pad, ty + row_h, vw - thumb_h * 2 - pad, 0, &c_dim);
@@ -1549,7 +1790,8 @@ draw_panel(cairo_t *cr)
 			break;
 		case F_IMAGE:
 			if(!f->npics) {
-				draw_text(cr, foc ? "Ctrl+O or drop a picture" : "(none)", vx, y, vw, 0, foc ? &c_dim : &c_grid);
+				draw_text(cr, foc ? (k == K_MASK ? "C-c M paints one on the init picture, RET loads a file" : "RET loads a picture, or drop one here") : "(none)",
+					vx, y, vw, 0, foc ? &c_dim : &c_grid);
 				break;
 			}
 			draw_thumb(cr, &f->pics[0], vx, y + pad / 2, thumb_h - pad, thumb_h * 2);
@@ -1585,6 +1827,7 @@ static const Pic *
 canvas_pic(void)
 {
 	if(job.running && live.s) return &live;
+	if(mask_mode && F[K_INIT].npics) return &F[K_INIT].pics[0];
 	if(shown >= 0 && shown < nhist) return &hist[shown].pic;
 	return NULL;
 }
@@ -1609,7 +1852,7 @@ clamp_view(const Pic *p)
 static void
 zoom_fit(void)
 {
-	const Pic *p = shown >= 0 && shown < nhist ? &hist[shown].pic : canvas_pic();
+	const Pic *p = !mask_mode && shown >= 0 && shown < nhist ? &hist[shown].pic : canvas_pic();
 	fitted = 1;
 	if(!p) return;
 	zoom = fit_zoom_for(p);
@@ -1639,7 +1882,8 @@ draw_canvas(cairo_t *cr)
 	cairo_rectangle(cr, canvas_x(), canvas_y(), canvas_w(), canvas_h());
 	cairo_clip(cr);
 	if(!p) {
-		const char *s = state == S_OFFLINE ? "no server" : job.running ? "waiting for the first step" : "Ctrl+Enter paints";
+		const char *s = state == S_OFFLINE ? "no server - F5 asks again" : job.running ? "waiting for the first step" :
+			"C-c C-c paints    F1 help    M-x any command";
 		double w = text_width(s);
 		draw_text(cr, s, canvas_x() + (canvas_w() - w) / 2, canvas_y() + canvas_h() / 2 - row_h / 2, w + 1, 0, &c_dim);
 		cairo_restore(cr);
@@ -1663,8 +1907,19 @@ draw_canvas(cairo_t *cr)
 		cairo_pattern_set_filter(cairo_get_source(cr), zoom >= 4 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
 		cairo_rectangle(cr, 0, 0, p->w, p->h);
 		cairo_fill(cr);
+		if(mask_mode && mask_a8 && p == &F[K_INIT].pics[0]) {
+			/* what will be repainted, in red over the init picture */
+			cairo_set_source_rgba(cr, 1, 0.25, 0.25, 0.55);
+			cairo_mask_surface(cr, mask_a8, 0, 0);
+		}
 	}
 	cairo_restore(cr);
+	if(mask_mode && !preview && mx >= canvas_x() && mx < canvas_x() + canvas_w() && my >= canvas_y() && my < canvas_y() + canvas_h()) {
+		set_color(cr, &c_accent);
+		cairo_set_line_width(cr, lw);
+		cairo_arc(cr, mx, my, fmax(2, brush * zoom / 2), 0, 2 * M_PI);
+		cairo_stroke(cr);
+	}
 }
 
 /* the session's pictures, newest right; the shown one outlined */
@@ -1751,7 +2006,14 @@ draw_bottom(cairo_t *cr)
 	fill_rect(cr, 0, y0, win_w, lw, &c_grid);
 	if(prompt.open) {
 		double w = chip(cr, prompt.label, 0, y0 + lw, bar_h - lw, &c_accent, &c_hdr_sel) + pad;
-		const char *hint = prompt.target >= 0 ? "Tab completes    ~ is home    Esc cancels" : "Enter saves    Esc cancels";
+		const char *hint;
+		switch(prompt.kind) {
+		case P_PATH: case P_SAVE: hint = "TAB completes   C-n C-p choose   ~ is home   C-g quits"; break;
+		case P_COMMAND: hint = "TAB completes   C-n C-p choose   RET runs   C-g quits"; break;
+		case P_DESCRIBE: hint = "TAB completes   RET describes   C-g quits"; break;
+		case P_IMGREF: hint = "C-n C-p choose   RET types it into the prompt   C-g quits"; break;
+		default: hint = ncand ? "TAB completes   C-n C-p choose   RET sets   C-g quits" : "RET sets   empty: the default   C-g quits";
+		}
 		double hw = text_width(hint) + 2 * pad;
 		double tw = draw_text(cr, buf_str(&prompt.text), w, y, win_w - w - hw, 0, &c_fg);
 		pango_layout_set_text(layout, buf_str(&prompt.text), (int)prompt.caret);
@@ -1807,61 +2069,33 @@ draw_bottom(cairo_t *cr)
 		snprintf(buf, sizeof buf, "%.1f s", hist[shown].secs);
 		rw = draw_text(cr, buf, win_w / 2.0, y, win_w / 2.0 - pad, 1, &c_dim) + 3 * pad;
 	}
-	if(*message && now() - message_time < 8)
+	if(*pending || describing) {
+		char pb[96];
+		snprintf(pb, sizeof pb, "%s%s%s", describing ? "describe key: " : "", pending, *pending ? "-" : "");
+		draw_text(cr, pb, x, y, win_w - x - rw, 0, &c_accent);
+	} else if(*message && now() - message_time < 8)
 		draw_text(cr, message, x, y, win_w - x - rw, 0, message_color);
+	else if(mask_mode && !job.running) {
+		char mb[256];
+		snprintf(mb, sizeof mb, "mask: left button paints (red is repainted)   right erases   [ ] brush %.0f px   C-/ undo   C-c M done", brush);
+		draw_text(cr, mb, x, y, win_w - x - rw, 0, &c_text);
+	}
 	else if(F[focus].help && !job.running)
 		draw_text(cr, F[focus].help, x, y, win_w - x - rw, 0, &c_dim);
 	else if(*message)
 		draw_text(cr, message, x, y, win_w - x - rw, 0, &c_dim);
 }
 
-static void
-draw_help(cairo_t *cr)
-{
-	static const char *rows[][2] = {
-		{ "Ctrl+Enter", "paint" },
-		{ "Esc", "cancel the painting (again: stop waiting), close a prompt, leave a field" },
-		{ "Tab  Shift+Tab", "next / previous row (Up / Down outside the prompts)" },
-		{ "Left  Right", "change a value (Shift: ten times); in text, move" },
-		{ "typing", "edits text; on a number, types a new one" },
-		{ "Shift+Enter", "a new line in a prompt" },
-		{ "Ctrl+V  middle click", "paste (clipboard / selection)" },
-		{ "Ctrl+U", "clear the row" },
-		{ "Delete", "default / remove the picture" },
-		{ "Ctrl+O", "add a picture to the references, init or mask row" },
-		{ "drop", "files from xfiles: on a row or anywhere (references)" },
-		{ "r  x", "seed: draw a new one / random per painting" },
-		{ "[  ]", "previous / next picture of the session" },
-		{ "Ctrl+R", "take the shown picture's settings" },
-		{ "Ctrl+I", "the shown picture becomes the init picture" },
-		{ "Ctrl+E", "the shown picture becomes a reference" },
-		{ "Ctrl+S  Ctrl+Shift+S", "save / save as" },
-		{ "wheel  + -  0  1", "zoom, fit, 100 % (keys: not on a number row); middle drag pans" },
-		{ "F5", "ask the server again" },
-		{ "F1", "this help" },
-		{ "Ctrl+Q", "quit" },
-	};
-	const int n = (int)(sizeof rows / sizeof *rows);
-	double kw = 0, w, h = (n + 2) * row_h, x, y;
-	for(int i = 0; i < n; i++) kw = fmax(kw, text_width(rows[i][0]));
-	w = fmin(win_w - 4 * pad, kw + 4 * pad + char_w * 58);
-	x = (win_w - w) / 2, y = (win_h - h) / 2;
-	fill_rect(cr, 0, bar_h, win_w, win_h - 2 * bar_h, &c_shade);
-	fill_rect(cr, x, y, w, h, &c_bg);
-	set_color(cr, &c_accent);
-	cairo_set_line_width(cr, lw);
-	cairo_rectangle(cr, x + lw / 2, y + lw / 2, w - lw, h - lw);
-	cairo_stroke(cr);
-	for(int i = 0; i < n; i++) {
-		draw_text(cr, rows[i][0], x + 2 * pad, y + (i + 1) * row_h, kw, 0, &c_accent);
-		draw_text(cr, rows[i][1], x + 3 * pad + kw, y + (i + 1) * row_h, w - kw - 5 * pad, 0, &c_text);
-	}
-}
+static void draw_help(cairo_t *cr);
+static void draw_popup(cairo_t *cr);
+static void draw_drag(cairo_t *cr);
 
 static void
 draw(void)
 {
-	cairo_t *cr = cairo_create(surface);
+	cairo_t *cr;
+	mask_check();
+	cr = cairo_create(surface);
 	cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR);
 	set_color(cr, &c_bg);
 	cairo_paint(cr);
@@ -1871,6 +2105,8 @@ draw(void)
 	draw_top(cr);
 	draw_bottom(cr);
 	if(help_open) draw_help(cr);
+	draw_popup(cr);
+	draw_drag(cr);
 	cairo_pop_group_to_source(cr);
 	cairo_paint(cr);
 	cairo_destroy(cr);
@@ -2036,11 +2272,21 @@ adjust(int k, int dir, int big)
 	}
 }
 
+static void remap_refs(const int *map, int nmap);
+
 static void
 remove_pic(int k)
 {
 	Field *f = &F[k];
 	if(!f->npics) return;
+	if(k == K_REFS) {
+		/* the later references move up one: so do their names in the prompts */
+		int map[MAX_REFS];
+		for(int i = 0; i < f->npics; i++) map[i] = i < f->cur ? i + 1 : i == f->cur ? 0 : i;
+		remap_refs(map, f->npics);
+		set_message(&c_dim, "<image%d> removed, and its name from the prompt%s (C-/ brings the text back)", f->cur + 1,
+			f->cur + 1 < f->npics ? "; the later ones moved up" : "");
+	}
 	pic_free(&f->pics[f->cur]);
 	memmove(&f->pics[f->cur], &f->pics[f->cur + 1], sizeof(Pic) * (size_t)(f->npics - f->cur - 1));
 	f->npics--;
@@ -2077,8 +2323,12 @@ add_picture(int k, const char *path)
 	t = tilde(path);
 	if(k == K_REFS && !F[K_INIT].npics) {
 		size_from_reference();
-		set_message(&c_ok, "%s: %s (%d × %d) - the size follows it: %d × %d", f->label, t, f->pics[f->cur].w,
-			f->pics[f->cur].h, F[K_SIZE].w, F[K_SIZE].h);
+		set_message(&c_ok, "<image%d> is %s (%d × %d) - name it so in the prompt (C-c %d); the size follows it: %d × %d",
+			f->cur + 1, t, f->pics[f->cur].w, f->pics[f->cur].h, f->cur + 1, F[K_SIZE].w, F[K_SIZE].h);
+	} else if(k == K_INIT) {
+		size_from_init();
+		set_message(&c_ok, "init: %s (%d × %d) - the size follows it: %d × %d", t, f->pics[0].w, f->pics[0].h,
+			F[K_SIZE].w, F[K_SIZE].h);
 	} else
 		set_message(&c_ok, "%s: %s (%d × %d)", f->label, t, f->pics[f->kind == F_IMAGE ? 0 : f->cur].w,
 			f->pics[f->kind == F_IMAGE ? 0 : f->cur].h);
@@ -2108,6 +2358,7 @@ use_shown(int k)
 		return;
 	}
 	if(k == K_REFS) size_from_reference();
+	if(k == K_INIT) size_from_init();
 	set_message(&c_ok, "picture %d is now the %s", shown + 1, k == K_INIT ? "init picture" : "newest reference");
 }
 
@@ -2192,71 +2443,191 @@ save_picture(const char *path)
 	g_free(t);
 }
 
-/* -------------------------------------------------------------- the prompt */
+static void resize(int w, int h);
 
-static void
-prompt_open(const char *label, int target, const char *initial)
+/* ------------------------------------------------------------ text editing
+ *
+ * The keys are emacs's. A text command works on the minibuffer while it is open, else on the
+ * focused text row; on a value row the motion keys change the value instead. */
+
+static unsigned keyno;         /* counts key presses: what runs together, groups */
+static unsigned edit_ver;      /* counts changes of text */
+
+typedef struct { Buf *b; size_t *caret, *mark; int *mark_on, multi, k; } Ed;
+
+static int
+ed_get(Ed *e)
 {
-	prompt.open = 1;
-	prompt.label = label;
-	prompt.target = target;
-	buf_set(&prompt.text, initial);
-	prompt.caret = prompt.text.n;
+	if(prompt.open) {
+		*e = (Ed){ &prompt.text, &prompt.caret, &prompt.mark, &prompt.mark_on, 0, -1 };
+	} else if(is_text(focus)) {
+		Field *f = &F[focus];
+		*e = (Ed){ &f->text, &f->caret, &f->mark, &f->mark_on, f->kind == F_TEXT, focus };
+	} else
+		return 0;
+	if(!e->b->d) buf_set(e->b, "");
+	if(*e->caret > e->b->n) *e->caret = e->b->n;
+	if(*e->mark > e->b->n) *e->mark = e->b->n;
+	return 1;
 }
 
-/* Tab: complete the path as a shell does, to the longest common prefix */
+/* undo: snapshots of a row's text, typing and deleting grouped as emacs does */
+typedef struct { int k; char *t; size_t caret; } Snap;
+#define UNDO_MAX 200
+static Snap undos[UNDO_MAX], redos[UNDO_MAX];
+static int nundo, nredo, undo_kind, undo_k = -1, undo_len;
+static unsigned undo_key;
+
 static void
-prompt_complete(void)
+snap_push(Snap *st, int *n, int k)
 {
-	char *full = expand_tilde(buf_str(&prompt.text)), *slash = strrchr(full, '/'), *dir, *base, common[PATH_MAX] = "";
-	DIR *d;
-	struct dirent *e;
-	int n = 0;
-	dir = slash ? g_strndup(full, (size_t)(slash - full + 1)) : g_strdup("./");
-	base = slash ? slash + 1 : full;
-	if(!(d = opendir(*dir ? dir : "/"))) goto out;
-	while((e = readdir(d))) {
-		if(e->d_name[0] == '.' && base[0] != '.') continue;
-		if(strncmp(e->d_name, base, strlen(base))) continue;
-		if(!n++) snprintf(common, sizeof common, "%s", e->d_name);
-		else {
-			size_t i = 0;
-			while(common[i] && common[i] == e->d_name[i]) i++;
-			common[i] = 0;
-		}
+	if(*n == UNDO_MAX) {
+		free(st[0].t);
+		memmove(st, st + 1, sizeof *st * (UNDO_MAX - 1));
+		(*n)--;
 	}
-	closedir(d);
-	if(n) {
-		char path[PATH_MAX];
-		struct stat st;
-		snprintf(path, sizeof path, "%s%s", slash ? dir : "", common);
-		if(n == 1 && !stat(path, &st) && S_ISDIR(st.st_mode)) strncat(path, "/", sizeof path - strlen(path) - 1);
-		char *t = tilde(path);
-		buf_set(&prompt.text, t);
-		g_free(t);
-		prompt.caret = prompt.text.n;
-		if(n > 1) set_message(&c_dim, "%d names start so", n);
+	st[*n].k = k;
+	st[*n].t = xstrdup(buf_str(&F[k].text));
+	st[*n].caret = F[k].caret;
+	(*n)++;
+}
+
+/* before a change of row k; kind 1 typing, 2 deleting (grouped while they go on), 0 alone */
+static void
+undo_note(int k, int kind)
+{
+	if(k < 0) return;
+	if(!(kind && kind == undo_kind && k == undo_k && undo_key + 1 == keyno && undo_len < 20)) {
+		snap_push(undos, &nundo, k);
+		undo_len = 0;
+		for(int i = 0; i < nredo; i++) free(redos[i].t);
+		nredo = 0;
 	}
-out:
-	g_free(dir);
-	g_free(full);
+	undo_kind = kind, undo_k = k, undo_key = keyno, undo_len++;
 }
 
 static void
-prompt_accept(void)
+snap_restore(Snap *from, int *nfrom, Snap *to, int *nto, const char *what)
 {
-	char *path = expand_tilde(buf_str(&prompt.text));
-	prompt.open = 0;
-	if(!*path) {
-		g_free(path);
+	Snap s;
+	if(!*nfrom) {
+		set_message(&c_dim, "no further %s", what);
 		return;
 	}
-	if(prompt.target >= 0) add_picture(prompt.target, path);
-	else save_picture(path);
-	g_free(path);
+	s = from[--*nfrom];
+	snap_push(to, nto, s.k);
+	buf_set(&F[s.k].text, s.t);
+	F[s.k].caret = s.caret > F[s.k].text.n ? F[s.k].text.n : s.caret;
+	F[s.k].mark_on = 0;
+	free(s.t);
+	undo_kind = 0;
+	edit_ver++;
+	if(focus != s.k) set_focus(s.k), scroll_to_focus();
+	set_message(&c_dim, "%s: %s", what, F[s.k].label);
 }
 
-/* ---------------------------------------------------------- paste and drop */
+static void
+ed_insert(Ed *e, const char *s, size_t n, int kind)
+{
+	const size_t p = *e->caret;
+	if(!n) return;
+	undo_note(e->k, kind);
+	text_insert(e->b, e->caret, s, n);
+	if(*e->mark > p) *e->mark += n;
+	*e->mark_on = 0;
+	edit_ver++;
+}
+
+static void
+ed_delete(Ed *e, size_t from, size_t to, int kind)
+{
+	if(to > e->b->n) to = e->b->n;
+	if(to <= from) return;
+	undo_note(e->k, kind);
+	text_delete(e->b, from, to);
+	if(*e->caret >= to) *e->caret -= to - from;
+	else if(*e->caret > from) *e->caret = from;
+	if(*e->mark >= to) *e->mark -= to - from;
+	else if(*e->mark > from) *e->mark = from;
+	*e->mark_on = 0;
+	edit_ver++;
+}
+
+/* the kill ring is one entry, and it is the CLIPBOARD: what C-k or C-w took pastes elsewhere;
+ * kills in a row add up */
+static Buf killb;
+static unsigned kill_key;
+static int clip_owned;
+
+static void
+kill_save(const char *s, size_t n, int prepend)
+{
+	if(kill_key + 1 != keyno || !killb.d) buf_set(&killb, "");
+	if(prepend) {
+		char *old = xstrdup(buf_str(&killb));
+		buf_set(&killb, "");
+		buf_add(&killb, s, n);
+		buf_add(&killb, old, strlen(old));
+		free(old);
+	} else
+		buf_add(&killb, s, n);
+	kill_key = keyno;
+	if(dpy) {
+		XSetSelectionOwner(dpy, a_clip, win, CurrentTime);
+		clip_owned = XGetSelectionOwner(dpy, a_clip) == win;
+	}
+}
+
+static void
+ed_kill(Ed *e, size_t from, size_t to, int prepend)
+{
+	if(to > e->b->n) to = e->b->n;
+	if(to <= from) return;
+	kill_save(e->b->d + from, to - from, prepend);
+	ed_delete(e, from, to, 0);
+}
+
+static int
+word_at(const char *s, size_t i)
+{
+	return g_unichar_isalnum(g_utf8_get_char(s + i));
+}
+
+static size_t
+word_fwd(const char *s, size_t n, size_t i)
+{
+	while(i < n && !word_at(s, i)) i = utf8_next(s, n, i);
+	while(i < n && word_at(s, i)) i = utf8_next(s, n, i);
+	return i;
+}
+
+static size_t
+word_back(const char *s, size_t i)
+{
+	while(i && !word_at(s, utf8_prev(s, i))) i = utf8_prev(s, i);
+	while(i && word_at(s, utf8_prev(s, i))) i = utf8_prev(s, i);
+	return i;
+}
+
+/* up or down a display line of the focused text row; 0 at its edge */
+static int
+text_line(int dir)
+{
+	Field *f = &F[focus];
+	const char *t = buf_str(&f->text);
+	int line, x, idx, tr;
+	double vw = panel_w - label_w - 3 * pad;
+	pango_layout_set_attributes(wrap, NULL);
+	pango_layout_set_width(wrap, (int)(vw * PANGO_SCALE));
+	pango_layout_set_text(wrap, *t ? t : " ", -1);
+	pango_layout_index_to_line_x(wrap, (int)f->caret, 0, &line, &x);
+	if((dir < 0 && line == 0) || (dir > 0 && line >= pango_layout_get_line_count(wrap) - 1)) return 0;
+	PangoLayoutLine *pl = pango_layout_get_line_readonly(wrap, line + dir);
+	pango_layout_line_x_to_index(pl, x, &idx, &tr);
+	while(tr-- > 0) idx = (int)utf8_next(t, f->text.n, (size_t)idx);
+	f->caret = (size_t)idx > f->text.n ? f->text.n : (size_t)idx;
+	return 1;
+}
 
 /* pasted bytes as valid UTF-8 (a NUL or a stray byte becomes U+FFFD), so pango shows them */
 static void
@@ -2264,16 +2635,15 @@ paste_text(const char *raw, size_t rn)
 {
 	char *s = g_utf8_make_valid(raw, (gssize)rn);
 	const size_t n = strlen(s);
-	if(prompt.open) {
-		for(size_t i = 0; i < n; i++)
-			if(s[i] != '\n' && s[i] != '\r') text_insert(&prompt.text, &prompt.caret, s + i, 1);
-	} else if(is_text(focus)) {
-		Field *f = &F[focus];
-		if(f->kind == F_LINE) {
+	Ed e;
+	if(ed_get(&e)) {
+		if(!e.multi) {
+			size_t j = 0;
 			for(size_t i = 0; i < n; i++)
-				if(s[i] != '\n' && s[i] != '\r') text_insert(&f->text, &f->caret, s + i, 1);
-		} else
-			text_insert(&f->text, &f->caret, s, n);
+				if(s[i] != '\r') s[j++] = s[i] == '\n' ? ' ' : s[i];
+			s[j] = 0;
+		}
+		ed_insert(&e, s, strlen(s), 0);
 	}
 	g_free(s);
 }
@@ -2283,6 +2653,1433 @@ request_paste(Atom selection)
 {
 	XConvertSelection(dpy, selection, a_utf8, a_pinsel_paste, win, CurrentTime);
 }
+
+/* another program wants what was killed */
+static void
+selection_request(XSelectionRequestEvent *r)
+{
+	XEvent ev = { 0 };
+	Atom prop = r->property != None ? r->property : r->target;
+	ev.xselection.type = SelectionNotify;
+	ev.xselection.requestor = r->requestor;
+	ev.xselection.selection = r->selection;
+	ev.xselection.target = r->target;
+	ev.xselection.time = r->time;
+	ev.xselection.property = None;
+	if(r->selection == a_clip && clip_owned) {
+		if(r->target == a_targets) {
+			Atom t[] = { a_targets, a_utf8, XA_STRING };
+			XChangeProperty(dpy, r->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)t, 3);
+			ev.xselection.property = prop;
+		} else if(r->target == a_utf8 || r->target == XA_STRING) {
+			XChangeProperty(dpy, r->requestor, prop, r->target, 8, PropModeReplace,
+				(const unsigned char *)buf_str(&killb), (int)killb.n);
+			ev.xselection.property = prop;
+		}
+	}
+	XSendEvent(dpy, r->requestor, False, NoEventMask, &ev);
+}
+
+/* ------------------------------------------------------- reference names */
+
+/* the prompts' <imageN> after the references row changed: map[old - 1] is the new number
+ * (0: the picture is gone, and so is its name, with a space beside it) */
+typedef struct { Buf out; const char *s; size_t at; const int *map; int nmap, changed; } Remap;
+
+static void
+remap_span(void *u, size_t from, size_t to, int n)
+{
+	Remap *r = u;
+	char tok[24];
+	if(n > r->nmap || r->map[n - 1] == n) return;
+	if(!r->map[n - 1]) {
+		if(from > r->at && r->s[from - 1] == ' ') from--;
+		else if(r->s[to] == ' ') to++;
+	}
+	buf_add(&r->out, r->s + r->at, from - r->at);
+	if(r->map[n - 1]) {
+		snprintf(tok, sizeof tok, "<image%d>", r->map[n - 1]);
+		buf_add(&r->out, tok, strlen(tok));
+	}
+	r->at = to;
+	r->changed = 1;
+}
+
+static void
+remap_refs(const int *map, int nmap)
+{
+	for(int k = K_PROMPT; k <= K_NEG; k++) {
+		Remap r = { { 0 }, buf_str(&F[k].text), 0, map, nmap, 0 };
+		unsigned long long m;
+		buf_set(&r.out, "");
+		named_refs_spans(r.s, &m, remap_span, &r);
+		if(r.changed) {
+			buf_add(&r.out, r.s + r.at, strlen(r.s + r.at));
+			undo_note(k, 0);
+			buf_set(&F[k].text, buf_str(&r.out));
+			if(F[k].caret > F[k].text.n) F[k].caret = F[k].text.n;
+			F[k].mark_on = 0;
+			edit_ver++;
+		}
+		free(r.out.d);
+	}
+}
+
+/* <imageN> typed into a prompt row at a byte position, spaced from the words around it */
+static void
+insert_image_name(int k, size_t pos, int n)
+{
+	Field *f = &F[k];
+	const char *t;
+	char tok[32];
+	Ed e;
+	if(prompt.open) prompt.open = 0;
+	set_focus(k);
+	scroll_to_focus();
+	if(!ed_get(&e)) return;
+	t = buf_str(&f->text);
+	if(pos > f->text.n) pos = f->text.n;
+	snprintf(tok, sizeof tok, "%s<image%d>%s", pos && !g_ascii_isspace(t[pos - 1]) ? " " : "", n,
+		pos == f->text.n || (!g_ascii_isspace(t[pos]) && !strchr(",.;:!?'\")", t[pos])) ? " " : "");
+	f->caret = pos;
+	ed_insert(&e, tok, strlen(tok), 0);
+	if(n > F[K_REFS].npics)
+		set_message(&c_busy, "<image%d> is not on the references row yet (it has %d) - C-c r adds one", n, F[K_REFS].npics);
+	else
+		set_message(&c_ok, "<image%d> is %s", n, F[K_REFS].pics[n - 1].name);
+}
+
+/* --------------------------------------------------------------- mask painting
+ *
+ * The mask is painted on the init picture: what is painted is repainted by the model, the rest
+ * kept. It is an A8 surface of the init picture's size, sent as a black and white PNG after
+ * every stroke. */
+
+static const unsigned char *mask_from;   /* the mask row's bytes mask_a8 was made into */
+#define MASK_UNDO 16
+static cairo_surface_t *mask_undo[MASK_UNDO];
+static int nmask_undo;
+
+static cairo_surface_t *
+a8_copy(cairo_surface_t *s)
+{
+	cairo_surface_t *d = cairo_image_surface_create(CAIRO_FORMAT_A8, cairo_image_surface_get_width(s),
+		cairo_image_surface_get_height(s));
+	cairo_t *cr = cairo_create(d);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source_surface(cr, s, 0, 0);
+	cairo_paint(cr);
+	cairo_destroy(cr);
+	return d;
+}
+
+static void
+mask_undo_clear(void)
+{
+	for(int i = 0; i < nmask_undo; i++) cairo_surface_destroy(mask_undo[i]);
+	nmask_undo = 0;
+}
+
+static void
+mask_push(void)
+{
+	if(nmask_undo == MASK_UNDO) {
+		cairo_surface_destroy(mask_undo[0]);
+		memmove(mask_undo, mask_undo + 1, sizeof *mask_undo * (MASK_UNDO - 1));
+		nmask_undo--;
+	}
+	mask_undo[nmask_undo++] = a8_copy(mask_a8);
+}
+
+/* the painted mask becomes the mask row's picture */
+static void
+mask_commit(void)
+{
+	const int w = cairo_image_surface_get_width(mask_a8), h = cairo_image_surface_get_height(mask_a8);
+	cairo_surface_t *rgb = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+	cairo_t *cr = cairo_create(rgb);
+	Buf png = { 0 };
+	Pic p = { 0 };
+	cairo_set_source_rgb(cr, 0, 0, 0);
+	cairo_paint(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_mask_surface(cr, mask_a8, 0, 0);
+	cairo_destroy(cr);
+	cairo_surface_flush(rgb);
+	if(cairo_surface_write_to_png_stream(rgb, png_sink, &png) != CAIRO_STATUS_SUCCESS || !png.n) {
+		free(png.d);
+		cairo_surface_destroy(rgb);
+		set_message(&c_error, "cannot encode the mask");
+		return;
+	}
+	p.s = rgb, p.w = w, p.h = h;
+	p.bytes = (unsigned char *)png.d, p.nbytes = png.n;
+	p.name = xstrdup("painted mask");
+	pic_free(&F[K_MASK].pics[0]);
+	F[K_MASK].pics[0] = p;
+	F[K_MASK].npics = 1;
+	mask_from = p.bytes;
+}
+
+static int
+mask_begin(void)
+{
+	const Pic *ip;
+	if(F[K_MASK].hidden || F[K_INIT].hidden) {
+		set_message(&c_busy, "this model takes no mask");
+		return 0;
+	}
+	if(!F[K_INIT].npics) {
+		set_message(&c_busy, "a mask is painted on the init picture: C-c i loads one, C-c I takes the picture on the canvas");
+		return 0;
+	}
+	ip = &F[K_INIT].pics[0];
+	if(mask_a8 && (cairo_image_surface_get_width(mask_a8) != ip->w || cairo_image_surface_get_height(mask_a8) != ip->h ||
+	               !F[K_MASK].npics || F[K_MASK].pics[0].bytes != mask_from)) {
+		cairo_surface_destroy(mask_a8);
+		mask_a8 = NULL;
+		mask_undo_clear();
+	}
+	if(!mask_a8) {
+		mask_a8 = cairo_image_surface_create(CAIRO_FORMAT_A8, ip->w, ip->h);
+		if(F[K_MASK].npics) {
+			/* a loaded mask, stretched to the init picture: its brightness (transparent is black) */
+			const Pic *mp = &F[K_MASK].pics[0];
+			cairo_surface_t *t = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ip->w, ip->h);
+			cairo_t *cr = cairo_create(t);
+			unsigned char *src, *dst;
+			int ss, ds;
+			cairo_scale(cr, (double)ip->w / mp->w, (double)ip->h / mp->h);
+			cairo_set_source_surface(cr, mp->s, 0, 0);
+			cairo_paint(cr);
+			cairo_destroy(cr);
+			cairo_surface_flush(t);
+			cairo_surface_flush(mask_a8);
+			src = cairo_image_surface_get_data(t), ss = cairo_image_surface_get_stride(t);
+			dst = cairo_image_surface_get_data(mask_a8), ds = cairo_image_surface_get_stride(mask_a8);
+			for(int y = 0; y < ip->h; y++)
+				for(int x = 0; x < ip->w; x++) {
+					uint32_t v = ((uint32_t *)(src + (size_t)y * ss))[x];
+					dst[(size_t)y * ds + x] = (unsigned char)(((v >> 16 & 255) * 299 + (v >> 8 & 255) * 587 + (v & 255) * 114) / 1000);
+				}
+			cairo_surface_mark_dirty(mask_a8);
+			cairo_surface_destroy(t);
+		}
+		mask_commit();
+	}
+	if(brush <= 0) brush = fmax(4, round(fmin(ip->w, ip->h) * 0.06));
+	mask_mode = 1;
+	fitted = 1;
+	set_message(&c_ok, "painting the mask on the init picture: the red part is repainted - F1 explains");
+	return 1;
+}
+
+static void
+mask_end(void)
+{
+	if(!mask_mode) return;
+	mask_mode = 0;
+	stroke = 0;
+	fitted = 1;
+	set_message(&c_ok, "the mask is set - C-c C-c paints (strength %.2f)", F[K_STRENGTH].v);
+}
+
+/* the init picture went away or changed its size */
+static void
+mask_check(void)
+{
+	if(mask_mode && (!F[K_INIT].npics || !mask_a8 || cairo_image_surface_get_width(mask_a8) != F[K_INIT].pics[0].w ||
+	                 cairo_image_surface_get_height(mask_a8) != F[K_INIT].pics[0].h))
+		mask_mode = 0, stroke = 0;
+}
+
+static void
+mask_line(double x0, double y0, double x1, double y1)
+{
+	cairo_t *cr = cairo_create(mask_a8);
+	cairo_set_operator(cr, stroke > 0 ? CAIRO_OPERATOR_OVER : CAIRO_OPERATOR_CLEAR);
+	cairo_set_source_rgba(cr, 0, 0, 0, 1);
+	cairo_set_line_width(cr, brush);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_move_to(cr, x0, y0);
+	cairo_line_to(cr, x1, y1);
+	cairo_stroke(cr);
+	cairo_destroy(cr);
+}
+
+static void
+mask_brush(double f)
+{
+	brush = fmin(2048, fmax(1, round(brush * f)));
+	set_message(&c_dim, "brush %.0f px", brush);
+}
+
+/* the whole mask: 0 clear, 1 fill, 2 negate */
+static void
+mask_all(int how)
+{
+	cairo_surface_t *old;
+	cairo_t *cr;
+	if(!mask_mode && !mask_begin()) return;
+	mask_push();
+	old = how == 2 ? a8_copy(mask_a8) : NULL;
+	cr = cairo_create(mask_a8);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source_rgba(cr, 0, 0, 0, how ? 1 : 0);
+	cairo_paint(cr);
+	if(old) {
+		cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT);
+		cairo_set_source_surface(cr, old, 0, 0);
+		cairo_paint(cr);
+		cairo_surface_destroy(old);
+	}
+	cairo_destroy(cr);
+	mask_commit();
+}
+
+static void
+mask_undo_one(void)
+{
+	if(!nmask_undo) {
+		set_message(&c_dim, "no further undo of the mask");
+		return;
+	}
+	cairo_surface_destroy(mask_a8);
+	mask_a8 = mask_undo[--nmask_undo];
+	mask_commit();
+	set_message(&c_dim, "undo: the mask");
+}
+
+/* ------------------------------------------------------------------- commands */
+
+static void prompt_open(int kind, const char *label, int target, const char *initial);
+static void quit(void);
+
+
+/* a picture file into a picture row, through the minibuffer */
+static void
+open_path(int k)
+{
+	char *cwd, *t, *init;
+	if(F[k].hidden) {
+		set_message(&c_busy, "this model takes no %s", k == K_REFS ? "reference pictures" : k == K_INIT ? "init picture" : "mask");
+		return;
+	}
+	cwd = getcwd(NULL, 0), t = tilde(cwd ? cwd : ".");
+	init = g_strdup_printf("%s/", t);
+	prompt_open(P_PATH, k == K_REFS ? "add reference" : k == K_INIT ? "init picture" : "mask", k, init);
+	g_free(init);
+	g_free(t);
+	free(cwd);
+}
+
+static void c_paint(int a) { (void)a; commit_number(focus); mask_check(); start_job(); }
+static void c_cancel(int a) { (void)a; if(job.running) cancel_job(); else set_message(&c_dim, "nothing is painting"); }
+static void
+c_escape(int a)
+{
+	(void)a;
+	F[focus].mark_on = 0;
+	if(job.running) cancel_job();
+	else if(F[focus].editing) F[focus].editing = 0;
+	else if(mask_mode) mask_end();
+	else if(help_open) help_open = 0;
+	else message[0] = 0;
+}
+static void
+c_quit_kbd(int a)
+{
+	(void)a;
+	F[focus].mark_on = 0;
+	F[focus].editing = 0;
+	stroke = 0;
+	if(job.running) set_message(&c_dim, "quit - C-c C-k (or Esc) cancels the painting");
+	else set_message(&c_dim, "quit");
+}
+static void c_refresh(int a) { (void)a; set_message(&c_dim, "asking %s", server); caps_fetch(); }
+static void c_mx(int a) { (void)a; prompt_open(P_COMMAND, "M-x", -1, ""); }
+static void c_help(int a) { (void)a; help_open = !help_open; help_scroll = 0; resize(win_w, win_h); }
+static void c_describe_key(int a) { (void)a; describing = 1; set_message(&c_accent, "describe key: type a key (or a prefix and a key)"); }
+static void c_describe_cmd(int a) { (void)a; prompt_open(P_DESCRIBE, "describe command", -1, ""); }
+static void c_ref_guide(int a) { (void)a; if(!help_open) c_help(0); help_to_refs = 1; }
+static void c_help_scroll(int a) { if(!a) a = 1; if(!help_open) c_help(0); help_scroll = fmax(0, help_scroll + a * (win_h - 2 * bar_h - 3 * row_h)); }
+static void c_save(int a) { (void)a; save_picture(NULL); }
+static void
+c_save_as(int a)
+{
+	char *t = tilde(outdir), *init = g_strdup_printf("%s%s", t, *t && t[strlen(t) - 1] == '/' ? "" : "/");
+	(void)a;
+	prompt_open(P_SAVE, "save as", -1, init);
+	g_free(init);
+	g_free(t);
+}
+static void c_quit(int a) { (void)a; quit(); }
+static void
+c_find(int a)
+{
+	int k = F[focus].kind == F_REFS || F[focus].kind == F_IMAGE ? focus : K_REFS;
+	(void)a;
+	if(F[k].hidden && !F[K_INIT].hidden) k = K_INIT;
+	open_path(k);
+}
+static void c_prev_pic(int a) { (void)a; if(shown > 0) shown--, fitted = 1; else set_message(&c_dim, "the first picture"); }
+static void c_next_pic(int a) { (void)a; if(shown < nhist - 1) shown++, fitted = 1; else set_message(&c_dim, "the newest picture"); }
+static void c_first_pic(int a) { (void)a; if(nhist) shown = 0, fitted = 1; }
+static void c_last_pic(int a) { (void)a; if(nhist) shown = nhist - 1, fitted = 1; }
+static void c_reuse(int a) { (void)a; if(shown < 0) set_message(&c_dim, "no picture yet"); else reuse_settings(); }
+static void c_add_ref(int a) { (void)a; open_path(K_REFS); }
+static void c_set_init(int a) { (void)a; open_path(K_INIT); }
+static void c_set_mask(int a) { (void)a; open_path(K_MASK); }
+static void
+c_shown_to(int k)
+{
+	if(F[k].hidden) set_message(&c_busy, "this model takes no %s", k == K_REFS ? "reference pictures" : "init picture");
+	else if(shown < 0 || shown >= nhist) set_message(&c_dim, "no picture on the canvas yet");
+	else use_shown(k);
+}
+static void c_shown_ref(int a) { (void)a; c_shown_to(K_REFS); }
+static void c_shown_init(int a) { (void)a; c_shown_to(K_INIT); }
+static void
+c_clear_pics(int k)
+{
+	if(!F[k].npics) return;
+	if(k == K_REFS) {
+		int map[MAX_REFS] = { 0 };
+		remap_refs(map, F[k].npics);
+	}
+	while(F[k].npics) F[k].cur = 0, remove_pic(k);
+	set_message(&c_dim, "%s: none", F[k].label);
+}
+static void c_clear_refs(int a) { (void)a; c_clear_pics(K_REFS); }
+static void c_clear_init(int a) { (void)a; c_clear_pics(K_INIT); }
+static void c_clear_mask(int a) { (void)a; c_clear_pics(K_MASK); }
+static void
+c_insert_ref(int a)
+{
+	if(F[K_REFS].hidden) {
+		set_message(&c_busy, "this model takes no reference pictures");
+		return;
+	}
+	if(a > 0) {
+		int k = focus == K_NEG ? K_NEG : K_PROMPT;
+		insert_image_name(k, focus == k ? F[k].caret : F[k].text.n, a);
+	} else if(!F[K_REFS].npics)
+		set_message(&c_busy, "no reference pictures yet - C-c r adds one");
+	else
+		prompt_open(P_IMGREF, "insert reference", -1, "");
+}
+/* the selected reference one place earlier or later; the prompts' names follow */
+static void
+c_move_ref(int dir)
+{
+	Field *f = &F[K_REFS];
+	int i = f->cur, j = i + dir, map[MAX_REFS];
+	Pic t;
+	if(f->npics < 2 || j < 0 || j >= f->npics) return;
+	for(int n = 0; n < f->npics; n++) map[n] = n + 1;
+	map[i] = j + 1, map[j] = i + 1;
+	t = f->pics[i], f->pics[i] = f->pics[j], f->pics[j] = t;
+	f->cur = j;
+	remap_refs(map, f->npics);
+	set_message(&c_ok, "%s is <image%d> now; the prompt follows", f->pics[j].name, j + 1);
+}
+static void c_ref_earlier(int a) { (void)a; c_move_ref(-1); }
+static void c_ref_later(int a) { (void)a; c_move_ref(1); }
+static void c_new_seed(int a) { (void)a; F[K_SEED].seed = (long long)(((unsigned)rand() << 8 ^ (unsigned)rand()) & 0x7fffffff); set_message(&c_dim, "seed %lld", F[K_SEED].seed); }
+static void c_random_seed(int a) { (void)a; F[K_SEED].seed = F[K_SEED].seed < 0 ? 42 : -1; set_message(&c_dim, F[K_SEED].seed < 0 ? "seed: random per painting" : "seed: 42"); }
+static void c_next_row(int a) { (void)a; commit_number(focus); move_focus(1); }
+static void c_prev_row(int a) { (void)a; commit_number(focus); move_focus(-1); }
+static void
+c_first_last_row(int last)
+{
+	int k = last ? NFIELDS - 1 : 0;
+	while(k >= 0 && k < NFIELDS && (!visible(k) || F[k].kind == F_SECTION)) k += last ? -1 : 1;
+	if(k < 0 || k >= NFIELDS) return;
+	set_focus(k);
+	scroll_to_focus();
+}
+static void
+c_text_begin(int a)
+{
+	Ed e;
+	(void)a;
+	if(ed_get(&e)) *e.caret = 0;
+	else c_first_last_row(0);
+}
+static void
+c_text_end(int a)
+{
+	Ed e;
+	(void)a;
+	if(ed_get(&e)) *e.caret = e.b->n;
+	else c_first_last_row(1);
+}
+static void
+c_scroll_panel(int dir)
+{
+	const double h = win_h - 2 * bar_h - 2 * pad;
+	panel_scroll = fmax(0, fmin(panel_total() - h, panel_scroll + dir * (h - 2 * row_h)));
+	if(panel_scroll < 0) panel_scroll = 0;
+}
+static void c_scroll_down(int a) { (void)a; c_scroll_panel(1); }
+static void c_scroll_up(int a) { (void)a; c_scroll_panel(-1); }
+static void c_go_prompt(int a) { (void)a; set_focus(K_PROMPT); F[K_PROMPT].caret = F[K_PROMPT].text.n; scroll_to_focus(); }
+static void
+c_zoom(int how)
+{
+	double cx = canvas_x() + canvas_w() / 2, cy = canvas_y() + canvas_h() / 2;
+	if(how == 0) zoom_fit();
+	else if(how == 1) zoom_at(ZOOM_STEP, cx, cy);
+	else if(how == -1) zoom_at(1 / ZOOM_STEP, cx, cy);
+	else if(canvas_pic()) zoom_at(1 / zoom, cx, cy);
+}
+static void c_zoom_in(int a) { (void)a; c_zoom(1); }
+static void c_zoom_out(int a) { (void)a; c_zoom(-1); }
+static void c_zoom_fit(int a) { (void)a; c_zoom(0); scroll_to_focus(); }
+static void c_zoom_one(int a) { (void)a; c_zoom(2); }
+
+/* motion: in text the caret moves, on a value row the value changes */
+static void
+c_char(int dir)
+{
+	Ed e;
+	if(ed_get(&e)) {
+		*e.caret = dir > 0 ? utf8_next(e.b->d, e.b->n, *e.caret) : utf8_prev(e.b->d, *e.caret);
+		return;
+	}
+	commit_number(focus);
+	adjust(focus, dir, 0);
+}
+static void c_fwd_char(int a) { (void)a; c_char(1); }
+static void c_back_char(int a) { (void)a; c_char(-1); }
+static void
+c_word(int dir)
+{
+	Ed e;
+	if(ed_get(&e)) {
+		*e.caret = dir > 0 ? word_fwd(e.b->d, e.b->n, *e.caret) : word_back(e.b->d, *e.caret);
+		return;
+	}
+	commit_number(focus);
+	adjust(focus, dir, 1);
+}
+static void c_fwd_word(int a) { (void)a; c_word(1); }
+static void c_back_word(int a) { (void)a; c_word(-1); }
+static void c_more(int a) { Ed e; if(ed_get(&e)) c_char(a); else { commit_number(focus); adjust(focus, a, 1); } }
+static void c_inc_more(int a) { (void)a; c_more(1); }
+static void c_dec_more(int a) { (void)a; c_more(-1); }
+static void
+c_line(int dir)
+{
+	if(!prompt.open && is_text(focus) && text_line(dir)) return;
+	commit_number(focus);
+	move_focus(dir);
+}
+static void c_next_line(int a) { (void)a; c_line(1); }
+static void c_prev_line(int a) { (void)a; c_line(-1); }
+static void
+c_bol(int a)
+{
+	Ed e;
+	(void)a;
+	if(!ed_get(&e)) return;
+	while(*e.caret && e.b->d[*e.caret - 1] != '\n') (*e.caret)--;
+}
+static void
+c_eol(int a)
+{
+	Ed e;
+	(void)a;
+	if(!ed_get(&e)) return;
+	while(*e.caret < e.b->n && e.b->d[*e.caret] != '\n') (*e.caret)++;
+}
+static void
+c_del_char(int a)
+{
+	Ed e;
+	Field *f = &F[focus];
+	(void)a;
+	if(ed_get(&e)) {
+		ed_delete(&e, *e.caret, utf8_next(e.b->d, e.b->n, *e.caret), 2);
+		return;
+	}
+	if(f->kind == F_REFS || f->kind == F_IMAGE) remove_pic(focus);
+	else if(f->nan_ok) f->v = NAN, f->editing = 0;
+	else if(f->kind == F_SEED) f->seed = -1, f->editing = 0;
+}
+static void
+c_del_back(int a)
+{
+	Ed e;
+	Field *f = &F[focus];
+	(void)a;
+	if(ed_get(&e)) {
+		ed_delete(&e, utf8_prev(e.b->d, *e.caret), *e.caret, 2);
+		return;
+	}
+	if(f->editing && f->text.n) f->text.n = utf8_prev(f->text.d, f->text.n), f->text.d[f->text.n] = 0;
+}
+static void c_kill_word(int a) { Ed e; (void)a; if(ed_get(&e)) ed_kill(&e, *e.caret, word_fwd(e.b->d, e.b->n, *e.caret), 0); }
+static void c_bkill_word(int a) { Ed e; (void)a; if(ed_get(&e)) ed_kill(&e, word_back(e.b->d, *e.caret), *e.caret, 1); }
+static void
+c_kill_line(int a)
+{
+	Ed e;
+	size_t to;
+	(void)a;
+	if(!ed_get(&e)) return;
+	to = *e.caret;
+	while(to < e.b->n && e.b->d[to] != '\n') to++;
+	if(to == *e.caret && to < e.b->n) to++;  /* at a line's end: the newline */
+	ed_kill(&e, *e.caret, to, 0);
+}
+static int
+region(Ed *e, size_t *a, size_t *b)
+{
+	if(!*e->mark_on) {
+		set_message(&c_dim, "the mark is not set - C-SPC sets it, C-x h marks the whole row");
+		return 0;
+	}
+	*a = *e->mark < *e->caret ? *e->mark : *e->caret;
+	*b = *e->mark < *e->caret ? *e->caret : *e->mark;
+	return 1;
+}
+static void c_kill_region(int a) { Ed e; size_t x, y; (void)a; if(ed_get(&e) && region(&e, &x, &y)) ed_kill(&e, x, y, 0); }
+static void
+c_copy_region(int a)
+{
+	Ed e;
+	size_t x, y;
+	(void)a;
+	if(!ed_get(&e) || !region(&e, &x, &y)) return;
+	kill_save(e.b->d + x, y - x, 0);
+	*e.mark_on = 0;
+	set_message(&c_dim, "copied %zu bytes", y - x);
+}
+static void
+c_yank(int a)
+{
+	(void)a;
+	if(clip_owned && killb.n) paste_text(killb.d, killb.n);
+	else request_paste(a_clip);
+}
+static void c_set_mark(int a) { Ed e; (void)a; if(ed_get(&e)) *e.mark = *e.caret, *e.mark_on = 1, set_message(&c_dim, "mark set"); }
+static void c_mark_all(int a) { Ed e; (void)a; if(ed_get(&e)) *e.mark = 0, *e.caret = e.b->n, *e.mark_on = 1; }
+static void c_undo(int a) { (void)a; if(mask_mode) mask_undo_one(); else snap_restore(undos, &nundo, redos, &nredo, "undo"); }
+static void c_redo(int a) { (void)a; snap_restore(redos, &nredo, undos, &nundo, "redo"); }
+static void
+c_newline(int a)
+{
+	Ed e;
+	(void)a;
+	if(ed_get(&e) && e.multi) ed_insert(&e, "\n", 1, 0);
+	else set_message(&c_dim, "one line only here");
+}
+static void
+c_transpose(int a)
+{
+	Ed e;
+	size_t p, q, r;
+	(void)a;
+	if(!ed_get(&e) || !*e.caret) return;
+	if(*e.caret == e.b->n) *e.caret = utf8_prev(e.b->d, *e.caret);
+	p = utf8_prev(e.b->d, *e.caret), q = *e.caret, r = utf8_next(e.b->d, e.b->n, q);
+	if(!q || r == q) return;
+	{
+		char *t = g_strndup(e.b->d + p, q - p);
+		undo_note(e.k, 0);
+		memmove(e.b->d + p, e.b->d + q, r - q);
+		memcpy(e.b->d + p + (r - q), t, q - p);
+		g_free(t);
+		*e.caret = r;
+		edit_ver++;
+	}
+}
+static void
+c_case_word(int how)
+{
+	Ed e;
+	size_t a, b;
+	char *w, *n;
+	if(!ed_get(&e)) return;
+	a = *e.caret, b = word_fwd(e.b->d, e.b->n, a);
+	while(a < b && !word_at(e.b->d, a)) a = utf8_next(e.b->d, e.b->n, a);
+	if(a >= b) return;
+	w = g_strndup(e.b->d + a, b - a);
+	if(how == 0) n = g_utf8_strup(w, -1);
+	else if(how == 1) n = g_utf8_strdown(w, -1);
+	else {
+		char *rest = g_utf8_strdown(g_utf8_next_char(w), -1), *first = g_utf8_strup(w, g_utf8_next_char(w) - w);
+		n = g_strconcat(first, rest, NULL);
+		g_free(rest);
+		g_free(first);
+	}
+	*e.caret = a;
+	ed_delete(&e, a, b, 0);
+	undo_kind = 0;
+	{
+		Ed e2;
+		ed_get(&e2);
+		ed_insert(&e2, n, strlen(n), 0);
+	}
+	g_free(w);
+	g_free(n);
+}
+static void c_upcase(int a) { (void)a; c_case_word(0); }
+static void c_downcase(int a) { (void)a; c_case_word(1); }
+static void c_capitalize(int a) { (void)a; c_case_word(2); }
+static void
+c_clear_row(int a)
+{
+	Ed e;
+	(void)a;
+	if(ed_get(&e)) ed_delete(&e, 0, e.b->n, 0);
+	else c_del_char(0);
+}
+static void apply_scale(void);
+static void c_scale_up(int a) { (void)a; ui_scale = fmin(4, ui_scale * 1.15); apply_scale(); }
+static void c_scale_down(int a) { (void)a; ui_scale = fmax(0.5, ui_scale / 1.15); apply_scale(); }
+static void c_scale_reset(int a) { (void)a; ui_scale = 1; apply_scale(); }
+static void c_mask_mode(int a) { (void)a; if(mask_mode) mask_end(); else mask_begin(); }
+static void c_mask_clear(int a) { (void)a; mask_all(0); }
+static void c_mask_fill(int a) { (void)a; mask_all(1); }
+static void c_mask_negate(int a) { (void)a; mask_all(2); }
+static void c_brush_up(int a) { (void)a; mask_brush(1.25); }
+static void c_brush_down(int a) { (void)a; mask_brush(0.8); }
+
+enum { G_PAINT, G_PICTURES, G_REFS, G_MASK, G_ROWS, G_EDIT, G_HELP, NGROUPS };
+static const char *const group_name[NGROUPS] = {
+	"painting", "pictures", "reference pictures", "the mask", "rows", "editing text", "help and view",
+};
+#define CF_MINI 1              /* also in the minibuffer */
+
+typedef struct {
+	const char *name;
+	void (*fn)(int);
+	int group, flags;
+	const char *extra;         /* keys outside the table, as the help shows them */
+	const char *doc;
+} Cmd;
+
+static const Cmd cmds[] = {
+	{ "paint", c_paint, G_PAINT, 0, NULL, "paint the request as the rows say" },
+	{ "cancel-painting", c_cancel, G_PAINT, 0, NULL, "ask the server to stop; again: stop waiting for it" },
+	{ "keyboard-quit", c_quit_kbd, G_PAINT, CF_MINI, NULL, "leave a prefix, the minibuffer, a typed number or the mark" },
+	{ "escape", c_escape, G_PAINT, 0, NULL, "cancel the painting, else leave mask painting, a typed number, the help" },
+	{ "refresh-server", c_refresh, G_PAINT, 0, NULL, "ask the server for its model and options again" },
+	{ "save-picture", c_save, G_PICTURES, 0, NULL, "save the shown picture in the -o folder" },
+	{ "save-picture-as", c_save_as, G_PICTURES, 0, NULL, "save the shown picture under a name" },
+	{ "previous-picture", c_prev_pic, G_PICTURES, 0, "[ (outside text)", "the session's previous picture" },
+	{ "next-picture", c_next_pic, G_PICTURES, 0, "] (outside text)", "the session's next picture" },
+	{ "first-picture", c_first_pic, G_PICTURES, 0, NULL, "the session's first picture" },
+	{ "last-picture", c_last_pic, G_PICTURES, 0, NULL, "the session's newest picture" },
+	{ "reuse-settings", c_reuse, G_PICTURES, 0, NULL, "the shown picture's prompt, size, steps, seed... back into the rows" },
+	{ "zoom-in", c_zoom_in, G_PICTURES, 0, "+  wheel (outside text and numbers)", "zoom into the picture" },
+	{ "zoom-out", c_zoom_out, G_PICTURES, 0, "-  wheel", "zoom out of the picture" },
+	{ "zoom-fit", c_zoom_fit, G_PICTURES, 0, "0", "the whole picture in the window" },
+	{ "zoom-actual-size", c_zoom_one, G_PICTURES, 0, "1", "one screen pixel per picture pixel" },
+	{ "add-reference", c_add_ref, G_REFS, 0, "drop files", "add a picture file to the references: the newest is <imageN>" },
+	{ "find-picture", c_find, G_REFS, 0, NULL, "a picture file for the focused picture row (else the references)" },
+	{ "insert-image-reference", c_insert_ref, G_REFS, 0, "C-c 1 ... C-c 9; drag a thumbnail onto the prompt",
+	  "type <imageN> into the prompt at the caret; M-x lets you pick one by its file" },
+	{ "shown-as-reference", c_shown_ref, G_REFS, 0, NULL, "the picture on the canvas becomes the newest reference" },
+	{ "reference-earlier", c_ref_earlier, G_REFS, 0, NULL, "the selected reference one place up; the prompt's names follow" },
+	{ "reference-later", c_ref_later, G_REFS, 0, NULL, "the selected reference one place down; the prompt's names follow" },
+	{ "clear-references", c_clear_refs, G_REFS, 0, NULL, "remove every reference picture" },
+	{ "set-init-picture", c_set_init, G_MASK, 0, NULL, "a picture file to start from (img2img)" },
+	{ "shown-as-init", c_shown_init, G_MASK, 0, NULL, "the picture on the canvas becomes the init picture" },
+	{ "clear-init-picture", c_clear_init, G_MASK, 0, NULL, "back to painting from noise" },
+	{ "paint-mask", c_mask_mode, G_MASK, 0, NULL, "paint the mask on the init picture, or stop: left button paints, right erases" },
+	{ "load-mask", c_set_mask, G_MASK, 0, NULL, "a mask file: white is repainted, black kept" },
+	{ "clear-mask", c_clear_mask, G_MASK, 0, NULL, "no mask: the whole init picture is repainted" },
+	{ "mask-erase-all", c_mask_clear, G_MASK, 0, NULL, "the painted mask empty: nothing repainted" },
+	{ "mask-fill", c_mask_fill, G_MASK, 0, NULL, "the painted mask full: everything repainted" },
+	{ "mask-negate", c_mask_negate, G_MASK, 0, NULL, "swap the painted and the unpainted part" },
+	{ "brush-larger", c_brush_up, G_MASK, 0, "] or C-wheel up while painting the mask", "a larger brush" },
+	{ "brush-smaller", c_brush_down, G_MASK, 0, "[ or C-wheel down while painting the mask", "a smaller brush" },
+	{ "new-seed", c_new_seed, G_ROWS, 0, "r on the seed row", "draw a new seed" },
+	{ "toggle-random-seed", c_random_seed, G_ROWS, 0, "x on the seed row", "a random seed for every painting, or back to 42" },
+	{ "next-row", c_next_row, G_ROWS, 0, "RET (outside text)", "the next row" },
+	{ "previous-row", c_prev_row, G_ROWS, 0, NULL, "the previous row" },
+	{ "go-to-prompt", c_go_prompt, G_ROWS, 0, NULL, "the prompt row" },
+	{ "scroll-rows-down", c_scroll_down, G_ROWS, 0, NULL, "the rows a page down" },
+	{ "scroll-rows-up", c_scroll_up, G_ROWS, 0, NULL, "the rows a page up" },
+	{ "increase-more", c_inc_more, G_ROWS, 0, NULL, "a value ten steps up (the size four)" },
+	{ "decrease-more", c_dec_more, G_ROWS, 0, NULL, "a value ten steps down" },
+	{ "forward-char", c_fwd_char, G_EDIT, CF_MINI, NULL, "a character on; on a value row: the next value" },
+	{ "backward-char", c_back_char, G_EDIT, CF_MINI, NULL, "a character back; on a value row: the previous value" },
+	{ "forward-word", c_fwd_word, G_EDIT, CF_MINI, NULL, "a word on; on a value row: ten steps up" },
+	{ "backward-word", c_back_word, G_EDIT, CF_MINI, NULL, "a word back; on a value row: ten steps down" },
+	{ "next-line", c_next_line, G_EDIT, 0, NULL, "a line down; past the last line: the next row" },
+	{ "previous-line", c_prev_line, G_EDIT, 0, NULL, "a line up; past the first: the previous row" },
+	{ "beginning-of-line", c_bol, G_EDIT, CF_MINI, NULL, "the start of the line" },
+	{ "end-of-line", c_eol, G_EDIT, CF_MINI, NULL, "the end of the line" },
+	{ "beginning-of-text", c_text_begin, G_EDIT, CF_MINI, NULL, "the start of the text; outside text: the first row" },
+	{ "end-of-text", c_text_end, G_EDIT, CF_MINI, NULL, "the end of the text; outside text: the last row" },
+	{ "delete-char", c_del_char, G_EDIT, CF_MINI, NULL, "delete the next character; on a value row: its default; on a picture row: remove it" },
+	{ "delete-backward-char", c_del_back, G_EDIT, CF_MINI, NULL, "delete the previous character" },
+	{ "kill-word", c_kill_word, G_EDIT, CF_MINI, NULL, "kill to the end of the word" },
+	{ "backward-kill-word", c_bkill_word, G_EDIT, CF_MINI, NULL, "kill to the start of the word" },
+	{ "kill-line", c_kill_line, G_EDIT, CF_MINI, NULL, "kill to the end of the line (the clipboard gets it)" },
+	{ "kill-region", c_kill_region, G_EDIT, CF_MINI, NULL, "kill between the mark and the caret" },
+	{ "copy-region", c_copy_region, G_EDIT, CF_MINI, NULL, "copy between the mark and the caret" },
+	{ "yank", c_yank, G_EDIT, CF_MINI, "middle click: the selection", "paste the clipboard" },
+	{ "set-mark", c_set_mark, G_EDIT, CF_MINI, NULL, "set the mark: the region runs from it to the caret" },
+	{ "mark-whole-row", c_mark_all, G_EDIT, CF_MINI, NULL, "the whole text as the region" },
+	{ "undo", c_undo, G_EDIT, 0, NULL, "undo a change of a text row (painting the mask: a stroke)" },
+	{ "redo", c_redo, G_EDIT, 0, NULL, "redo what undo took back" },
+	{ "newline", c_newline, G_EDIT, 0, NULL, "a new line in the prompt" },
+	{ "transpose-chars", c_transpose, G_EDIT, CF_MINI, NULL, "swap the characters around the caret" },
+	{ "upcase-word", c_upcase, G_EDIT, CF_MINI, NULL, "the word to capitals" },
+	{ "downcase-word", c_downcase, G_EDIT, CF_MINI, NULL, "the word to small letters" },
+	{ "capitalize-word", c_capitalize, G_EDIT, CF_MINI, NULL, "the word capitalized" },
+	{ "clear-row", c_clear_row, G_EDIT, CF_MINI, NULL, "empty the text (a value row: its default)" },
+	{ "execute-command", c_mx, G_HELP, 0, NULL, "run any command by its name; set-<row> sets a row" },
+	{ "toggle-help", c_help, G_HELP, CF_MINI, NULL, "this help pane" },
+	{ "describe-key", c_describe_key, G_HELP, CF_MINI, NULL, "what a key does" },
+	{ "describe-command", c_describe_cmd, G_HELP, 0, NULL, "what a command does and its keys" },
+	{ "reference-guide", c_ref_guide, G_HELP, CF_MINI, NULL, "how reference pictures are named in the prompt" },
+	{ "help-scroll-down", c_help_scroll, G_HELP, CF_MINI, "C-M-V: up; the wheel over the pane", "the help pane a page down" },
+	{ "text-scale-increase", c_scale_up, G_HELP, CF_MINI, NULL, "larger letters (and everything else)" },
+	{ "text-scale-decrease", c_scale_down, G_HELP, CF_MINI, NULL, "smaller letters" },
+	{ "text-scale-reset", c_scale_reset, G_HELP, CF_MINI, NULL, "the letters at Xft.dpi" },
+	{ "quit", c_quit, G_HELP, 0, NULL, "quit pinsel (a painting is cancelled)" },
+};
+#define NCMDS ((int)(sizeof cmds / sizeof *cmds))
+
+typedef struct { const char *keys, *cmd; int arg; } Bind;
+
+static const Bind binds[] = {
+	{ "C-c C-c", "paint", 0 }, { "C-RET", "paint", 0 }, { "C-c C-k", "cancel-painting", 0 },
+	{ "ESC", "escape", 0 }, { "C-g", "keyboard-quit", 0 },
+	{ "<f5>", "refresh-server", 0 }, { "C-c g", "refresh-server", 0 },
+	{ "C-x C-s", "save-picture", 0 }, { "C-x C-w", "save-picture-as", 0 }, { "C-x C-c", "quit", 0 },
+	{ "M-p", "previous-picture", 0 }, { "M-n", "next-picture", 0 }, { "C-c s", "reuse-settings", 0 },
+	{ "C-l", "zoom-fit", 0 },
+	{ "C-c r", "add-reference", 0 }, { "C-x C-f", "find-picture", 0 }, { "C-c R", "shown-as-reference", 0 },
+	{ "C-c 1", "insert-image-reference", 1 }, { "C-c 2", "insert-image-reference", 2 },
+	{ "C-c 3", "insert-image-reference", 3 }, { "C-c 4", "insert-image-reference", 4 },
+	{ "C-c 5", "insert-image-reference", 5 }, { "C-c 6", "insert-image-reference", 6 },
+	{ "C-c 7", "insert-image-reference", 7 }, { "C-c 8", "insert-image-reference", 8 },
+	{ "C-c 9", "insert-image-reference", 9 }, { "C-c '", "insert-image-reference", 0 },
+	{ "M-<up>", "reference-earlier", 0 }, { "M-<down>", "reference-later", 0 },
+	{ "C-c i", "set-init-picture", 0 }, { "C-c I", "shown-as-init", 0 },
+	{ "C-c M", "paint-mask", 0 }, { "C-c m", "load-mask", 0 },
+	{ "C-c n", "new-seed", 0 }, { "C-c x", "toggle-random-seed", 0 },
+	{ "TAB", "next-row", 0 }, { "<backtab>", "previous-row", 0 }, { "C-c p", "go-to-prompt", 0 },
+	{ "C-v", "scroll-rows-down", 0 }, { "M-v", "scroll-rows-up", 0 }, { "<next>", "scroll-rows-down", 0 },
+	{ "<prior>", "scroll-rows-up", 0 },
+	{ "S-<right>", "increase-more", 0 }, { "S-<left>", "decrease-more", 0 },
+	{ "C-f", "forward-char", 0 }, { "<right>", "forward-char", 0 }, { "C-b", "backward-char", 0 },
+	{ "<left>", "backward-char", 0 }, { "M-f", "forward-word", 0 }, { "C-<right>", "forward-word", 0 },
+	{ "M-b", "backward-word", 0 }, { "C-<left>", "backward-word", 0 },
+	{ "C-n", "next-line", 0 }, { "<down>", "next-line", 0 }, { "C-p", "previous-line", 0 }, { "<up>", "previous-line", 0 },
+	{ "C-a", "beginning-of-line", 0 }, { "<home>", "beginning-of-line", 0 }, { "C-e", "end-of-line", 0 },
+	{ "<end>", "end-of-line", 0 }, { "M-<", "beginning-of-text", 0 }, { "M->", "end-of-text", 0 },
+	{ "C-d", "delete-char", 0 }, { "<delete>", "delete-char", 0 }, { "DEL", "delete-backward-char", 0 },
+	{ "M-d", "kill-word", 0 }, { "M-DEL", "backward-kill-word", 0 }, { "C-DEL", "backward-kill-word", 0 },
+	{ "C-k", "kill-line", 0 }, { "C-w", "kill-region", 0 }, { "M-w", "copy-region", 0 }, { "C-y", "yank", 0 },
+	{ "C-SPC", "set-mark", 0 }, { "C-@", "set-mark", 0 }, { "C-x h", "mark-whole-row", 0 },
+	{ "C-/", "undo", 0 }, { "C-_", "undo", 0 }, { "C-x u", "undo", 0 }, { "C-?", "redo", 0 }, { "C-M-_", "redo", 0 },
+	{ "C-j", "newline", 0 }, { "S-RET", "newline", 0 }, { "C-t", "transpose-chars", 0 },
+	{ "M-u", "upcase-word", 0 }, { "M-l", "downcase-word", 0 }, { "M-c", "capitalize-word", 0 },
+	{ "M-x", "execute-command", 0 },
+	{ "<f1>", "toggle-help", 0 }, { "C-h ?", "toggle-help", 0 }, { "C-h b", "toggle-help", 0 },
+	{ "C-h k", "describe-key", 0 }, { "C-h f", "describe-command", 0 }, { "C-h r", "reference-guide", 0 },
+	{ "C-M-v", "help-scroll-down", 1 }, { "C-M-V", "help-scroll-down", -1 },
+	{ "C-x C-=", "text-scale-increase", 0 }, { "C-x C-+", "text-scale-increase", 0 },
+	{ "C-x C--", "text-scale-decrease", 0 }, { "C-x C-0", "text-scale-reset", 0 },
+};
+#define NBINDS ((int)(sizeof binds / sizeof *binds))
+
+static const Cmd *
+cmd_find(const char *name)
+{
+	for(int i = 0; i < NCMDS; i++)
+		if(!strcmp(cmds[i].name, name)) return &cmds[i];
+	return NULL;
+}
+
+/* the keys of a command, as the help shows them: "C-c C-c, C-RET" */
+static void
+cmd_keys(const Cmd *c, char *out, size_t n)
+{
+	size_t at = 0;
+	out[0] = 0;
+	for(int i = 0; i < NBINDS && at < n; i++)
+		if(!strcmp(binds[i].cmd, c->name) && !(binds[i].arg > 0 && strcmp(c->name, "help-scroll-down")) &&
+		   !(binds[i].arg < 0))
+			at += (size_t)snprintf(out + at, n - at, "%s%s", at ? " · " : "", binds[i].keys);
+	if(c->extra && at < n) snprintf(out + at, n - at, "%s%s", at ? " · " : "", c->extra);
+}
+
+/* the commands of the rows: set-steps, toggle-hires-fix ... */
+static void
+field_cmd_name(int k, char *out, size_t n)
+{
+	snprintf(out, n, "%s-%s", F[k].kind == F_BOOL ? "toggle" : "set", field_cmd[k]);
+}
+
+static void
+field_command(int k)
+{
+	Field *f = &F[k];
+	char label[64], init[256];
+	if(f->hidden) {
+		set_message(&c_busy, "the model has no %s", f->label);
+		return;
+	}
+	set_focus(k);
+	scroll_to_focus();
+	switch(f->kind) {
+	case F_BOOL:
+		f->v = !f->v;
+		set_message(&c_ok, "%s: %s", f->label, f->v ? "on" : "off");
+		return;
+	case F_TEXT:
+		f->caret = f->text.n;
+		set_message(&c_dim, "%s: type it here", f->label);
+		return;
+	case F_REFS: open_path(K_REFS); return;
+	case F_IMAGE: open_path(k); return;
+	case F_LINE: snprintf(init, sizeof init, "%s", buf_str(&f->text)); break;
+	case F_CHOICE: init[0] = 0; break;
+	case F_FLOAT: if(isnan(f->v)) { init[0] = 0; break; } /* fall through */
+	default: value_text(k, init, sizeof init);
+	}
+	snprintf(label, sizeof label, "%s", f->label);
+	prompt_open(P_VALUE, label, k, init);
+}
+
+static void
+run_cmd(const Cmd *c, int arg)
+{
+	if(prompt.open && !(c->flags & CF_MINI)) {
+		set_message(&c_dim, "%s is not for the minibuffer - C-g leaves it", c->name);
+		return;
+	}
+	c->fn(arg);
+}
+
+/* by name, from M-x: a command or a row's set-<name> */
+static int
+run_named(const char *name)
+{
+	const Cmd *c = cmd_find(name);
+	char fn[64];
+	if(c) {
+		run_cmd(c, 0);
+		return 1;
+	}
+	for(int k = 0; k < NFIELDS; k++) {
+		if(!field_cmd[k]) continue;
+		field_cmd_name(k, fn, sizeof fn);
+		if(!strcmp(fn, name)) {
+			field_command(k);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static const Bind *
+bind_find(const char *seq)
+{
+	for(int i = 0; i < NBINDS; i++)
+		if(!strcmp(binds[i].keys, seq)) return &binds[i];
+	return NULL;
+}
+
+static int
+bind_prefix(const char *seq)
+{
+	const size_t n = strlen(seq);
+	for(int i = 0; i < NBINDS; i++)
+		if(!strncmp(binds[i].keys, seq, n) && binds[i].keys[n] == ' ') return 1;
+	return 0;
+}
+
+/* ----------------------------------------------------------------- the minibuffer */
+
+static int
+cand_cmp(const void *a, const void *b)
+{
+	const Cand *x = a, *y = b;
+	if(x->id != y->id) return y->id - x->id;  /* folders first */
+	return strcmp(x->name, y->name);
+}
+
+/* every word of q in s, any case: 2 if s starts with q, 1 if it only has the words, else 0 */
+static int
+cand_match(const char *s, const char *q)
+{
+	char *w = g_strdup(q), *save = NULL;
+	int ok = 1;
+	for(char *t = strtok_r(w, " ", &save); t && ok; t = strtok_r(NULL, " ", &save))
+		if(!strcasestr(s, t)) ok = 0;
+	g_free(w);
+	if(!ok) return 0;
+	return !g_ascii_strncasecmp(s, q, strlen(q)) ? 2 : 1;
+}
+
+static void
+cand_add(const char *name, const char *note, int id)
+{
+	if(ncand == MAX_CAND) return;
+	snprintf(cand[ncand].name, sizeof cand[ncand].name, "%s", name);
+	snprintf(cand[ncand].note, sizeof cand[ncand].note, "%s", note);
+	cand[ncand].id = id;
+	ncand++;
+}
+
+static void
+path_cands(void)
+{
+	char *full = expand_tilde(buf_str(&prompt.text)), *slash = strrchr(full, '/');
+	char *dir = slash ? g_strndup(full, (size_t)(slash - full + 1)) : g_strdup("./");
+	const char *base = slash ? slash + 1 : full;
+	DIR *d = opendir(*dir ? dir : "/");
+	struct dirent *e;
+	if(d) {
+		while((e = readdir(d)) && ncand < MAX_CAND) {
+			char path[PATH_MAX * 2], nm[PATH_MAX];
+			struct stat st;
+			int isdir;
+			if(!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+			if(e->d_name[0] == '.' && base[0] != '.') continue;
+			if(strncmp(e->d_name, base, strlen(base))) continue;
+			snprintf(path, sizeof path, "%s%s", dir, e->d_name);
+			isdir = !stat(path, &st) && S_ISDIR(st.st_mode);
+			snprintf(nm, sizeof nm, "%s%s", e->d_name, isdir ? "/" : "");
+			cand_add(nm, "", isdir);
+		}
+		closedir(d);
+	}
+	qsort(cand, (size_t)ncand, sizeof *cand, cand_cmp);
+	g_free(dir);
+	g_free(full);
+}
+
+static void
+cands_update(void)
+{
+	const char *q = buf_str(&prompt.text);
+	char keys[160], note[256], fn[64];
+	ncand = 0;
+	prompt.top = 0;
+	switch(prompt.kind) {
+	case P_PATH:
+	case P_SAVE:
+		path_cands();
+		prompt.sel = -1;
+		return;
+	case P_COMMAND:
+	case P_DESCRIBE:
+		for(int pass = 2; pass >= 1; pass--) {
+			for(int i = 0; i < NCMDS; i++) {
+				if(cand_match(cmds[i].name, q) != pass) continue;
+				cmd_keys(&cmds[i], keys, sizeof keys);
+				snprintf(note, sizeof note, "%s%s%s", keys, *keys ? "  " : "", cmds[i].doc);
+				cand_add(cmds[i].name, note, i);
+			}
+			for(int k = 0; k < NFIELDS; k++) {
+				if(!field_cmd[k] || F[k].hidden) continue;
+				field_cmd_name(k, fn, sizeof fn);
+				if(cand_match(fn, q) != pass) continue;
+				cand_add(fn, F[k].help ? F[k].help : "", 1000 + k);
+			}
+		}
+		break;
+	case P_VALUE: {
+		const Field *f = &F[prompt.target];
+		if(f->kind != F_CHOICE) break;
+		for(int pass = 2; pass >= 1; pass--)
+			for(int i = 0; i < f->nch; i++)
+				if(!*q ? pass == 2 : cand_match(f->choices[i], q) == pass) cand_add(f->choices[i], i == f->ch ? "(now)" : "", i);
+		if(!*q) {
+			prompt.sel = f->ch < ncand ? f->ch : 0;
+			return;
+		}
+	} break;
+	case P_IMGREF:
+		for(int i = 0; i < F[K_REFS].npics; i++) {
+			char nm[32];
+			snprintf(nm, sizeof nm, "<image%d>", i + 1);
+			snprintf(note, sizeof note, "%s  %d × %d", F[K_REFS].pics[i].name, F[K_REFS].pics[i].w, F[K_REFS].pics[i].h);
+			if(!*q || strcasestr(nm, q) || strcasestr(F[K_REFS].pics[i].name, q)) cand_add(nm, note, i + 1);
+		}
+		break;
+	}
+	prompt.sel = ncand ? 0 : -1;
+}
+
+static void
+prompt_open(int kind, const char *label, int target, const char *initial)
+{
+	pending[0] = 0;
+	prompt.open = 1;
+	prompt.kind = kind;
+	snprintf(prompt.labelbuf, sizeof prompt.labelbuf, "%s", label);
+	prompt.label = prompt.labelbuf;
+	prompt.target = target;
+	buf_set(&prompt.text, initial);
+	prompt.caret = prompt.text.n;
+	prompt.mark_on = 0;
+	cands_update();
+}
+
+/* TAB: a path to the longest common prefix, as a shell does; a name to the chosen candidate */
+static void
+prompt_complete(void)
+{
+	if(prompt.kind == P_PATH || prompt.kind == P_SAVE) {
+		char *full = expand_tilde(buf_str(&prompt.text)), *slash = strrchr(full, '/');
+		char common[PATH_MAX] = "", path[PATH_MAX * 2];
+		if(!ncand) {
+			g_free(full);
+			return;
+		}
+		if(prompt.sel >= 0) snprintf(common, sizeof common, "%s", cand[prompt.sel].name);
+		else {
+			snprintf(common, sizeof common, "%s", cand[0].name);
+			for(int i = 1; i < ncand; i++) {
+				size_t j = 0;
+				while(common[j] && common[j] == cand[i].name[j]) j++;
+				common[j] = 0;
+			}
+		}
+		if(slash) slash[1] = 0;
+		snprintf(path, sizeof path, "%s%s", slash ? full : "", common);
+		{
+			char *t = tilde(path);
+			buf_set(&prompt.text, t);
+			g_free(t);
+		}
+		prompt.caret = prompt.text.n;
+		if(ncand > 1 && prompt.sel < 0) set_message(&c_dim, "%d names start so - C-n / C-p choose", ncand);
+		g_free(full);
+		cands_update();
+		return;
+	}
+	if(prompt.sel >= 0 && prompt.sel < ncand) {
+		buf_set(&prompt.text, cand[prompt.sel].name);
+		prompt.caret = prompt.text.n;
+		cands_update();
+	}
+}
+
+static void
+value_accept(int k, const char *t)
+{
+	Field *f = &F[k];
+	char v[128];
+	switch(f->kind) {
+	case F_CHOICE: {
+		int ch = -1;
+		for(int i = 0; i < f->nch; i++)
+			if(!g_ascii_strcasecmp(f->choices[i], t)) ch = i;
+		if(ch < 0 && prompt.sel >= 0 && prompt.sel < ncand) ch = cand[prompt.sel].id;
+		if(ch < 0) {
+			set_message(&c_error, "%s has no %s", f->label, t);
+			return;
+		}
+		f->ch = ch;
+		if(k == K_ASPECT || k == K_PIXELS) size_from_shape();
+	} break;
+	case F_LINE: buf_set(&f->text, t), f->caret = f->text.n; break;
+	default:
+		if(!*t && f->nan_ok) f->v = NAN;
+		else if(f->kind == F_SEED && !g_ascii_strcasecmp(t, "random")) f->seed = -1;
+		else {
+			buf_set(&f->text, t);
+			f->editing = 1;
+			commit_number(k);
+		}
+	}
+	value_text(k, v, sizeof v);
+	set_message(&c_ok, "%s: %s", f->label, f->kind == F_LINE ? buf_str(&f->text) : v);
+}
+
+static int
+name_known(const char *name)
+{
+	char fn[64];
+	if(cmd_find(name)) return 1;
+	for(int k = 0; k < NFIELDS; k++) {
+		if(!field_cmd[k]) continue;
+		field_cmd_name(k, fn, sizeof fn);
+		if(!strcmp(fn, name)) return 1;
+	}
+	return 0;
+}
+
+static void
+prompt_accept(void)
+{
+	char *t = xstrdup(buf_str(&prompt.text));
+	const int kind = prompt.kind, target = prompt.target, sel = prompt.sel;
+	if((kind == P_PATH || kind == P_SAVE) && sel >= 0 && sel < ncand && cand[sel].id) {
+		/* a folder chosen: into it */
+		prompt_complete();
+		free(t);
+		return;
+	}
+	if((kind == P_PATH || kind == P_SAVE) && sel >= 0 && sel < ncand) {
+		prompt_complete();
+		free(t);
+		t = xstrdup(buf_str(&prompt.text));
+	}
+	prompt.open = 0;
+	switch(kind) {
+	case P_PATH:
+	case P_SAVE: {
+		char *path = expand_tilde(t);
+		if(*path) {
+			if(kind == P_PATH) add_picture(target, path);
+			else save_picture(path);
+		}
+		g_free(path);
+	} break;
+	case P_COMMAND:
+	case P_DESCRIBE: {
+		const char *name = t;
+		if(!name_known(name) && sel >= 0 && sel < ncand) name = cand[sel].name;
+		if(kind == P_COMMAND) {
+			if(!run_named(name)) set_message(&c_error, "no command %s - TAB completes", name);
+		} else {
+			const Cmd *c = cmd_find(name);
+			char keys[160];
+			if(c) {
+				cmd_keys(c, keys, sizeof keys);
+				set_message(&c_accent, "%s (%s): %s", c->name, *keys ? keys : "M-x only", c->doc);
+			} else {
+				int found = 0;
+				for(int k = 0; k < NFIELDS && !found; k++) {
+					char fn[64];
+					if(!field_cmd[k]) continue;
+					field_cmd_name(k, fn, sizeof fn);
+					if(!strcmp(fn, name)) {
+						set_message(&c_accent, "%s: %s", fn, field_doc[k] ? field_doc[k] : F[k].help);
+						found = 1;
+					}
+				}
+				if(!found) set_message(&c_error, "no command %s", name);
+			}
+		}
+	} break;
+	case P_VALUE:
+		value_accept(target, t);
+		break;
+	case P_IMGREF: {
+		int n = sel >= 0 && sel < ncand ? cand[sel].id : 0;
+		if(!n && sscanf(t, "%*[^0-9]%d", &n) != 1 && sscanf(t, "%d", &n) != 1) n = 0;
+		if(n > 0) insert_image_name(focus == K_NEG ? K_NEG : K_PROMPT,
+			focus == K_NEG || focus == K_PROMPT ? F[focus].caret : F[K_PROMPT].text.n, n);
+	} break;
+	}
+	free(t);
+}
+
+/* the minibuffer's own keys; 1 if taken */
+static int
+mini_key(const char *kn)
+{
+	if(!strcmp(kn, "C-g") || !strcmp(kn, "ESC")) {
+		prompt.open = 0;
+		set_message(&c_dim, "quit");
+		return 1;
+	}
+	if(!strcmp(kn, "RET")) { prompt_accept(); return 1; }
+	if(!strcmp(kn, "TAB")) { prompt_complete(); return 1; }
+	if(!strcmp(kn, "C-n") || !strcmp(kn, "<down>") || !strcmp(kn, "C-p") || !strcmp(kn, "<up>") ||
+	   !strcmp(kn, "<next>") || !strcmp(kn, "<prior>")) {
+		int d = kn[2] == 'n' || !strcmp(kn, "<down>") ? 1 : kn[2] == 'p' || !strcmp(kn, "<up>") ? -1 :
+			!strcmp(kn, "<next>") ? 8 : -8;
+		if(!ncand) return 1;
+		prompt.sel = prompt.sel < 0 ? (d > 0 ? 0 : ncand - 1) : prompt.sel + d;
+		if(prompt.sel < 0) prompt.sel = 0;
+		if(prompt.sel >= ncand) prompt.sel = ncand - 1;
+		return 1;
+	}
+	return 0;
+}
+
+/* --------------------------------------------------------------- keyboard */
+
+/* a painting in progress is interrupted on the way out; the window is gone at once and the
+ * server gets at most 2 s */
+static void
+quit(void)
+{
+	pthread_t t;
+	if(job.running && !pthread_create(&t, NULL, interrupt_thread, NULL)) {
+		struct timespec ts;
+		if(dpy) {
+			XUnmapWindow(dpy, win);
+			XFlush(dpy);
+		}
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_sec += 2;
+		pthread_timedjoin_np(t, NULL, &ts);
+	}
+	exit(0);
+}
+
+/* a key in emacs's notation: C-x, M-<, S-<left>, C-M-v; 0 for a modifier alone */
+static int
+key_name(KeySym ks, unsigned state, char *out, size_t n)
+{
+	char base[32];
+	int named = 1;
+	switch(ks) {
+	case XK_Return: case XK_KP_Enter: strcpy(base, "RET"); break;
+	case XK_Tab: strcpy(base, "TAB"); break;
+	case XK_ISO_Left_Tab: strcpy(base, "<backtab>"); state &= ~ShiftMask; break;
+	case XK_BackSpace: strcpy(base, "DEL"); break;
+	case XK_Delete: case XK_KP_Delete: strcpy(base, "<delete>"); break;
+	case XK_Escape: strcpy(base, "ESC"); break;
+	case XK_space: case XK_KP_Space: strcpy(base, "SPC"); break;
+	case XK_Left: case XK_KP_Left: strcpy(base, "<left>"); break;
+	case XK_Right: case XK_KP_Right: strcpy(base, "<right>"); break;
+	case XK_Up: case XK_KP_Up: strcpy(base, "<up>"); break;
+	case XK_Down: case XK_KP_Down: strcpy(base, "<down>"); break;
+	case XK_Home: case XK_KP_Home: strcpy(base, "<home>"); break;
+	case XK_End: case XK_KP_End: strcpy(base, "<end>"); break;
+	case XK_Prior: case XK_KP_Prior: strcpy(base, "<prior>"); break;
+	case XK_Next: case XK_KP_Next: strcpy(base, "<next>"); break;
+	case XK_KP_Add: strcpy(base, "+"), named = 0; break;
+	case XK_KP_Subtract: strcpy(base, "-"), named = 0; break;
+	default:
+		if(ks >= XK_F1 && ks <= XK_F35) snprintf(base, sizeof base, "<f%d>", (int)(ks - XK_F1 + 1));
+		else if((ks >= 0x21 && ks <= 0x7e) || (ks >= 0xa0 && ks <= 0xff) || (ks >= 0x1000100 && ks <= 0x110ffff)) {
+			gunichar u = ks >= 0x1000000 ? (gunichar)(ks - 0x1000000) : (gunichar)ks;
+			if((state & LockMask) && !(state & ShiftMask)) u = g_unichar_tolower(u);
+			base[g_unichar_to_utf8(u, base)] = 0;
+			named = 0;
+		} else if(IsModifierKey(ks) || ks == XK_ISO_Level3_Shift || ks == XK_Mode_switch || !ks)
+			return 0;
+		else {
+			const char *s = XKeysymToString(ks);
+			snprintf(base, sizeof base, "<%s>", s ? s : "?");
+		}
+	}
+	snprintf(out, n, "%s%s%s%s", state & ControlMask ? "C-" : "", state & Mod1Mask ? "M-" : "",
+		named && (state & ShiftMask) ? "S-" : "", base);
+	return 1;
+}
+
+/* keys no command has: typing, and the one-letter keys of some rows */
+static void
+plain_key(KeySym ks, const char *s, int n, unsigned state)
+{
+	Field *f = &F[focus];
+	Ed e;
+	if(ed_get(&e)) {
+		if(ks == XK_Return || ks == XK_KP_Enter) {
+			commit_number(focus);
+			move_focus(1);
+			return;
+		}
+		if(n && (unsigned char)s[0] >= 0x20 && s[0] != 0x7f) ed_insert(&e, s, (size_t)n, s[0] == ' ' ? 0 : 1);
+		return;
+	}
+	if(mask_mode && (ks == XK_bracketleft || ks == XK_bracketright)) { mask_brush(ks == XK_bracketright ? 1.25 : 0.8); return; }
+	if(ks == XK_bracketleft && !f->editing) { c_prev_pic(0); return; }
+	if(ks == XK_bracketright && !f->editing) { c_next_pic(0); return; }
+	if(!is_number(focus)) {
+		if(ks == XK_plus || ks == XK_equal || ks == XK_KP_Add) { c_zoom(1); return; }
+		if(ks == XK_minus || ks == XK_KP_Subtract) { c_zoom(-1); return; }
+		if(ks == XK_0) { c_zoom(0); return; }
+		if(ks == XK_1) { c_zoom(2); return; }
+	}
+	if(ks == XK_Return || ks == XK_KP_Enter) {
+		commit_number(focus);
+		if(f->kind == F_BOOL) f->v = !f->v;
+		else if(f->kind == F_REFS || f->kind == F_IMAGE) {
+			if(!f->npics) open_path(focus);
+			else if(focus == K_REFS) c_insert_ref(f->cur + 1);
+			else if(focus == K_INIT) c_mask_mode(0);
+			else move_focus(1);
+		} else
+			move_focus(1);
+		return;
+	}
+	if(ks == XK_space && (f->kind == F_BOOL || f->kind == F_CHOICE)) { adjust(focus, 1, 0); return; }
+	if(f->kind == F_SEED && !f->editing && (ks == XK_r || ks == XK_x)) {
+		if(ks == XK_r) c_new_seed(0);
+		else c_random_seed(0);
+		return;
+	}
+	if(is_number(focus)) {
+		if((n == 1 && (isdigit((unsigned char)s[0]) || (s[0] && strchr(".-x ", s[0])))) ||
+		   (f->kind == F_SIZE && !strcmp(s, "×"))) {
+			if(!f->editing) {
+				f->editing = 1;
+				buf_set(&f->text, "");
+			}
+			buf_add(&f->text, s, (size_t)n);
+		}
+		return;
+	}
+	(void)state;
+}
+
+/* a key with its text (n bytes of valid UTF-8 in s, NUL ended) */
+static void
+key_input(const XKeyEvent *e, const char *s, int n, KeySym ks)
+{
+	char kn[48], seq[160];
+	const Bind *b;
+	const unsigned ver = edit_ver;
+	keyno++;
+	if(!key_name(ks, e->state, kn, sizeof kn)) {
+		/* text without a key (an input method's): typed */
+		Ed ed;
+		if(n && ed_get(&ed)) ed_insert(&ed, s, (size_t)n, 1);
+		goto out;
+	}
+	if(*pending && (!strcmp(kn, "C-g") || !strcmp(kn, "ESC"))) {
+		set_message(&c_dim, "%s - quit", pending);
+		pending[0] = 0;
+		describing = 0;
+		goto out;
+	}
+	if(prompt.open && !*pending && !describing && mini_key(kn)) goto out;
+	snprintf(seq, sizeof seq, "%s%s%s", pending, *pending ? " " : "", kn);
+	if((b = bind_find(seq))) {
+		const Cmd *c = cmd_find(b->cmd);
+		pending[0] = 0;
+		if(describing && c) {
+			describing = 0;
+			set_message(&c_accent, "%s runs %s: %s", seq, c->name, c->doc);
+			goto out;
+		}
+		if(c) run_cmd(c, b->arg);
+		goto out;
+	}
+	if(bind_prefix(seq)) {
+		snprintf(pending, sizeof pending, "%.60s", seq);
+		goto out;
+	}
+	if(*pending || describing) {
+		if(describing && !*pending && !(e->state & (ControlMask | Mod1Mask)))
+			set_message(&c_accent, "%s is not a command: in text it types itself; [ ] + - 0 1 r x act on some rows", seq);
+		else
+			set_message(&c_error, "%s is undefined - F1 lists the keys", seq);
+		pending[0] = 0;
+		describing = 0;
+		goto out;
+	}
+	if(e->state & (ControlMask | Mod1Mask)) {
+		set_message(&c_dim, "%s is undefined - F1 lists the keys, M-x the commands", seq);
+		goto out;
+	}
+	plain_key(ks, s, n, e->state);
+out:
+	if(prompt.open && edit_ver != ver) cands_update();
+}
+
+/* ---------------------------------------------------------- paste and drop */
 
 /* the field under a point, or -1 */
 static int
@@ -2295,6 +4092,22 @@ field_at(int x, int y)
 		if(visible(k) && y >= fy && y < fy + F[k].hgt) return k;
 	}
 	return -1;
+}
+
+/* the byte of a text row's text under a point */
+static size_t
+text_index_at(int k, int x, int y)
+{
+	const char *t = buf_str(&F[k].text);
+	double vx = pad + label_w, vw = panel_w - label_w - 3 * pad, fy = bar_h + pad + F[k].y - panel_scroll;
+	int idx, tr;
+	if(!*t) return 0;
+	pango_layout_set_attributes(wrap, NULL);
+	pango_layout_set_width(wrap, (int)(vw * PANGO_SCALE));
+	pango_layout_set_text(wrap, t, -1);
+	pango_layout_xy_to_index(wrap, (int)((x - vx) * PANGO_SCALE), (int)((y - fy - pad / 2) * PANGO_SCALE), &idx, &tr);
+	while(tr-- > 0) idx = (int)utf8_next(t, F[k].text.n, (size_t)idx);
+	return (size_t)idx > F[k].text.n ? F[k].text.n : (size_t)idx;
 }
 
 /* XDND, version 5: files dropped from xfiles (text/uri-list) */
@@ -2338,13 +4151,16 @@ dnd_finished(int ok)
 	XSendEvent(dpy, dnd_source, False, NoEventMask, &r);
 }
 
+/* files on a picture row go to it; on a prompt they become references, named where they fell */
 static void
 dnd_drop(const char *uris)
 {
-	int k = field_at(dnd_x, dnd_y), n = 0;
+	int k = field_at(dnd_x, dnd_y), into = -1;
+	size_t pos = 0;
 	char *list = xstrdup(uris), *save = NULL;
+	if(k == K_PROMPT || k == K_NEG) into = k, pos = text_index_at(k, dnd_x, dnd_y);
 	if(k < 0 || (F[k].kind != F_REFS && F[k].kind != F_IMAGE)) k = K_REFS;
-	if(F[k].hidden) k = !F[K_INIT].hidden ? K_INIT : -1;
+	if(F[k].hidden) k = !F[K_INIT].hidden ? K_INIT : -1, into = -1;
 	if(k < 0) {
 		set_message(&c_busy, "this model takes no pictures");
 		free(list);
@@ -2358,217 +4174,18 @@ dnd_drop(const char *uris)
 			if(!path) continue;
 		} else
 			path = g_strdup(u);
-		if(!add_picture(k, path)) n++;
+		if(!add_picture(k, path) && into >= 0) {
+			const size_t before = F[into].text.n;
+			insert_image_name(into, pos, F[K_REFS].npics);
+			pos += F[into].text.n - before;
+		}
 		g_free(path);
 		if(F[k].kind == F_IMAGE) break;
 	}
 	free(list);
-	set_focus(k);
-	scroll_to_focus();
-	(void)n;
-}
-
-/* --------------------------------------------------------------- keyboard */
-
-/* a painting in progress is interrupted on the way out; the window is gone at once and the
- * server gets at most 2 s */
-static void
-quit(void)
-{
-	pthread_t t;
-	if(job.running && !pthread_create(&t, NULL, interrupt_thread, NULL)) {
-		struct timespec ts;
-		if(dpy) {
-			XUnmapWindow(dpy, win);
-			XFlush(dpy);
-		}
-		clock_gettime(CLOCK_REALTIME, &ts);
-		ts.tv_sec += 2;
-		pthread_timedjoin_np(t, NULL, &ts);
-	}
-	exit(0);
-}
-
-/* a key with its text (n bytes of valid UTF-8 in s, NUL ended) */
-static void
-key_input(const XKeyEvent *e, const char *s, int n, KeySym ks)
-{
-	const int ctrl = e->state & ControlMask, shift = e->state & ShiftMask;
-	Field *f = &F[focus];
-
-	if(help_open) {
-		help_open = 0;
-		return;
-	}
-	/* the status-bar prompt has the keyboard while it is open */
-	if(prompt.open) {
-		switch(ks) {
-		case XK_Escape: prompt.open = 0; return;
-		case XK_Return: case XK_KP_Enter: prompt_accept(); return;
-		case XK_Tab: if(prompt.target >= 0) prompt_complete(); return;
-		case XK_BackSpace:
-			if(prompt.caret) {
-				size_t p = utf8_prev(prompt.text.d, prompt.caret);
-				text_delete(&prompt.text, p, prompt.caret);
-				prompt.caret = p;
-			}
-			return;
-		case XK_Left: prompt.caret = utf8_prev(buf_str(&prompt.text), prompt.caret); return;
-		case XK_Right: prompt.caret = utf8_next(buf_str(&prompt.text), prompt.text.n, prompt.caret); return;
-		case XK_Home: prompt.caret = 0; return;
-		case XK_End: prompt.caret = prompt.text.n; return;
-		}
-		if(ctrl && (ks == XK_u || ks == XK_U)) { buf_set(&prompt.text, ""); prompt.caret = 0; return; }
-		if(ctrl && (ks == XK_v || ks == XK_V)) { request_paste(a_clip); return; }
-		if(n && !ctrl && (unsigned char)s[0] >= 0x20) text_insert(&prompt.text, &prompt.caret, s, (size_t)n);
-		return;
-	}
-
-	/* everywhere */
-	if(ctrl && (ks == XK_Return || ks == XK_KP_Enter)) { commit_number(focus); start_job(); return; }
-	if(ctrl && (ks == XK_q || ks == XK_Q)) quit();
-	if(ks == XK_F1) { help_open = 1; return; }
-	if(ks == XK_F5) { set_message(&c_dim, "asking %s", server); caps_fetch(); return; }
-	if(ks == XK_Escape) {
-		if(job.running) cancel_job();
-		else if(f->editing) f->editing = 0;
-		else message[0] = 0;
-		return;
-	}
-	if(ctrl && (ks == XK_s || ks == XK_S)) {
-		if(shift) {
-			char *t = tilde(outdir), *init = g_strdup_printf("%s%s", t, *t && t[strlen(t) - 1] == '/' ? "" : "/");
-			prompt_open("save as", -1, init);
-			g_free(init);
-			g_free(t);
-		} else
-			save_picture(NULL);
-		return;
-	}
-	if(ctrl && (ks == XK_o || ks == XK_O)) {
-		int k = f->kind == F_REFS || f->kind == F_IMAGE ? focus : K_REFS;
-		if(F[k].hidden) k = K_INIT;
-		if(!F[k].hidden) {
-			char *cwd = getcwd(NULL, 0), *t = tilde(cwd ? cwd : ".");
-			char *init = g_strdup_printf("%s/", t);
-			prompt_open(k == K_REFS ? "add reference" : k == K_INIT ? "init picture" : "mask", k, init);
-			g_free(init);
-			g_free(t);
-			free(cwd);
-		}
-		return;
-	}
-	if(ctrl && (ks == XK_r || ks == XK_R)) { reuse_settings(); return; }
-	if(ctrl && (ks == XK_i || ks == XK_I)) { if(!F[K_INIT].hidden) use_shown(K_INIT); return; }
-	if(ctrl && (ks == XK_e || ks == XK_E)) { if(!F[K_REFS].hidden) use_shown(K_REFS); return; }
-	if(ctrl && (ks == XK_v || ks == XK_V)) { request_paste(a_clip); return; }
-	if(ctrl && (ks == XK_u || ks == XK_U)) {
-		if(is_text(focus)) { buf_set(&f->text, ""); f->caret = 0; }
-		return;
-	}
-	if(ks == XK_bracketleft && !is_text(focus) && !f->editing) { if(shown > 0) shown--, fitted = 1; return; }
-	if(ks == XK_bracketright && !is_text(focus) && !f->editing) { if(shown < nhist - 1) shown++, fitted = 1; return; }
-	/* zoom keys; on a number row 0, 1 and - start a number instead */
-	if(!is_text(focus) && !is_number(focus) && !ctrl) {
-		const Pic *p = canvas_pic();
-		double cx = canvas_x() + canvas_w() / 2, cy = canvas_y() + canvas_h() / 2;
-		if(ks == XK_plus || ks == XK_equal || ks == XK_KP_Add) { zoom_at(ZOOM_STEP, cx, cy); return; }
-		if(ks == XK_minus || ks == XK_KP_Subtract) { zoom_at(1 / ZOOM_STEP, cx, cy); return; }
-		if(ks == XK_0) { zoom_fit(); return; }
-		if(ks == XK_1 && p) { zoom_at(1 / zoom, cx, cy); return; }
-	}
-
-	/* moving between rows */
-	if(ks == XK_Tab || ks == XK_ISO_Left_Tab) {
-		commit_number(focus);
-		move_focus(ks == XK_ISO_Left_Tab || shift ? -1 : 1);
-		return;
-	}
-	if(!is_text(focus) && (ks == XK_Up || ks == XK_Down)) {
-		commit_number(focus);
-		move_focus(ks == XK_Up ? -1 : 1);
-		return;
-	}
-	if((ks == XK_Return || ks == XK_KP_Enter) && !(f->kind == F_TEXT && shift)) {
-		commit_number(focus);
-		if(f->kind == F_BOOL) f->v = !f->v;
-		else move_focus(1);
-		return;
-	}
-
-	/* text rows */
-	if(is_text(focus)) {
-		const char *t = buf_str(&f->text);
-		if(f->caret > f->text.n) f->caret = f->text.n;
-		switch(ks) {
-		case XK_Return: case XK_KP_Enter: text_insert(&f->text, &f->caret, "\n", 1); return; /* Shift+Enter, F_TEXT */
-		case XK_BackSpace:
-			if(f->caret) {
-				size_t p = utf8_prev(t, f->caret);
-				text_delete(&f->text, p, f->caret);
-				f->caret = p;
-			}
-			return;
-		case XK_Delete:
-			text_delete(&f->text, f->caret, utf8_next(t, f->text.n, f->caret));
-			return;
-		case XK_Left: f->caret = utf8_prev(t, f->caret); return;
-		case XK_Right: f->caret = utf8_next(t, f->text.n, f->caret); return;
-		case XK_Home: while(f->caret && t[f->caret - 1] != '\n') f->caret--; return;
-		case XK_End: while(f->caret < f->text.n && t[f->caret] != '\n') f->caret++; return;
-		case XK_Up: case XK_Down: {
-			/* by display line, through pango */
-			int line, x, idx, tr;
-			double vw = panel_w - label_w - 3 * pad;
-			pango_layout_set_width(wrap, (int)(vw * PANGO_SCALE));
-			pango_layout_set_text(wrap, *t ? t : " ", -1);
-			pango_layout_index_to_line_x(wrap, (int)f->caret, 0, &line, &x);
-			if((ks == XK_Up && line == 0) || (ks == XK_Down && line >= pango_layout_get_line_count(wrap) - 1)) {
-				move_focus(ks == XK_Up ? -1 : 1);
-				return;
-			}
-			PangoLayoutLine *pl = pango_layout_get_line_readonly(wrap, line + (ks == XK_Up ? -1 : 1));
-			if(pango_layout_line_x_to_index(pl, x, &idx, &tr) || 1) {
-				while(tr-- > 0) idx = (int)utf8_next(t, f->text.n, (size_t)idx);
-				f->caret = (size_t)idx > f->text.n ? f->text.n : (size_t)idx;
-			}
-			return;
-		}
-		}
-		if(n && !ctrl && (unsigned char)s[0] >= 0x20 && s[0] != 0x7f) text_insert(&f->text, &f->caret, s, (size_t)n);
-		return;
-	}
-
-	/* value rows */
-	if(ks == XK_Left || ks == XK_Right) {
-		commit_number(focus);
-		adjust(focus, ks == XK_Left ? -1 : 1, shift);
-		return;
-	}
-	if(ks == XK_Delete) {
-		if(f->kind == F_REFS || f->kind == F_IMAGE) remove_pic(focus);
-		else if(f->nan_ok) f->v = NAN;
-		else if(f->kind == F_SEED) f->seed = -1;
-		return;
-	}
-	if(f->kind == F_SEED && !f->editing && (ks == XK_r || ks == XK_x)) {
-		if(ks == XK_r) f->seed = (long long)(((unsigned)rand() << 8 ^ (unsigned)rand()) & 0x7fffffff);
-		else f->seed = f->seed < 0 ? 42 : -1;
-		return;
-	}
-	if(f->kind == F_INT || f->kind == F_FLOAT || f->kind == F_SEED || f->kind == F_SIZE) {
-		if(ks == XK_BackSpace && f->editing) {
-			if(f->text.n) f->text.n = utf8_prev(f->text.d, f->text.n), f->text.d[f->text.n] = 0;
-			return;
-		}
-		if((n == 1 && (isdigit((unsigned char)s[0]) || (s[0] && strchr(".-x ", s[0])))) ||
-		   (f->kind == F_SIZE && !strcmp(s, "×"))) {
-			if(!f->editing) {
-				f->editing = 1;
-				buf_set(&f->text, "");
-			}
-			buf_add(&f->text, s, (size_t)n);
-		}
+	if(into < 0) {
+		set_focus(k);
+		scroll_to_focus();
 	}
 }
 
@@ -2598,13 +4215,225 @@ key(XKeyEvent *e)
 	if(s != buf) free(s);
 }
 
+/* -------------------------------------------------------------- the help pane */
+
+static void
+hm(GString *g, const char *fmt, ...)
+{
+	va_list ap;
+	char *t;
+	va_start(ap, fmt);
+	t = g_markup_vprintf_escaped(fmt, ap);
+	va_end(ap);
+	g_string_append(g, t);
+	g_free(t);
+}
+
+#define H_ACC  "<span foreground='#66ccff'>"
+#define H_DIM  "<span foreground='#7a7a7a'>"
+#define H_HEAD "<span foreground='#66ccff' weight='bold'>"
+#define H_END  "</span>"
+
+static void
+help_refs(GString *g)
+{
+	const Field *r = &F[K_REFS];
+	unsigned long long m;
+	named_refs(buf_str(&F[K_PROMPT].text), &m);
+	hm(g, "\n" H_HEAD "reference pictures" H_END "\n");
+	hm(g, "The pictures on the references row are shown to the model before the prompt, labelled "
+	      H_ACC "&lt;image1&gt;" H_END ", " H_ACC "&lt;image2&gt;" H_END "... in the order of the row. Name them so in the "
+	      "prompt:\n");
+	hm(g, "  " H_ACC "Put the cat from &lt;image1&gt; on the sofa in &lt;image2&gt;" H_END "\n");
+	hm(g, "  " H_ACC "Turn &lt;image1&gt; into a watercolor Christmas card" H_END "\n");
+	hm(g, "  " H_ACC "The woman in &lt;image1&gt; wearing the dress of &lt;image2&gt;" H_END "\n");
+	hm(g, "To put a name in the prompt: " H_ACC "C-c 1" H_END " ... " H_ACC "C-c 9" H_END " at the caret, "
+	      "drag a thumbnail from the references row onto the prompt, RET on the references row (the selected "
+	      "one), or drop picture files from a file manager straight onto the prompt (they are added and named "
+	      "where they fall). The prompt shows names in blue, and in red when no such picture is there; the line "
+	      "under it says which pictures it names. " H_ACC "M-&lt;up&gt;" H_END " / " H_ACC "M-&lt;down&gt;" H_END " move the "
+	      "selected reference and the names in the prompt follow; removing one renumbers the rest.\n");
+	hm(g, "Without an init picture the size takes the last reference's shape. The model takes up to %d.\n",
+		r->maxpics);
+	if(r->hidden) hm(g, H_DIM "This server's model takes no reference pictures." H_END "\n");
+	for(int i = 0; i < r->npics; i++)
+		hm(g, "  " H_ACC "&lt;image%d&gt;" H_END "  %s  " H_DIM "%d × %d  %s" H_END "\n", i + 1, r->pics[i].name, r->pics[i].w,
+			r->pics[i].h, m >> i & 1 ? "named in the prompt" : "not named yet");
+}
+
+static void
+help_text(GString *g, size_t *refs_at)
+{
+	const Field *f = &F[focus];
+	char keys[200], fn[64];
+	hm(g, H_HEAD "help" H_END H_DIM "   F1 closes   C-h k: a key   C-h f: a command   M-x: run any   "
+	      "C-x C-= / C-x C--: letter size" H_END "\n");
+	hm(g, "\n" H_HEAD "this row: %s" H_END "\n%s\n", f->label, field_doc[focus] ? field_doc[focus] : f->help ? f->help : "");
+	if(field_cmd[focus]) {
+		field_cmd_name(focus, fn, sizeof fn);
+		hm(g, H_DIM "M-x %s sets it from the minibuffer." H_END "\n", fn);
+	}
+	*refs_at = g->len;
+	help_refs(g);
+	hm(g, "\n" H_HEAD "the mask" H_END "\n");
+	hm(g, "With an init picture, a mask says what is repainted. " H_ACC "C-c M" H_END " paints it on the init "
+	      "picture: the left button paints (red: repainted), the right button or shift erases, " H_ACC "[ ]" H_END
+	      " or ctrl+wheel size the brush, " H_ACC "C-/" H_END " undoes a stroke, the wheel zooms and the middle "
+	      "button pans. " H_ACC "C-c M" H_END " or Esc ends it; the mask row then holds it. " H_ACC "C-c m" H_END
+	      " loads a mask file instead (white repainted). Strength 1 repaints freely, lower keeps more.\n");
+	for(int gi = 0; gi < NGROUPS; gi++) {
+		hm(g, "\n" H_HEAD "%s" H_END "\n", group_name[gi]);
+		for(int i = 0; i < NCMDS; i++) {
+			if(cmds[i].group != gi) continue;
+			cmd_keys(&cmds[i], keys, sizeof keys);
+			hm(g, H_ACC "%s" H_END "  %s\n  " H_DIM "%s" H_END "\n", *keys ? keys : "M-x", cmds[i].name, cmds[i].doc);
+		}
+	}
+	hm(g, "\n" H_HEAD "rows, by M-x" H_END "\n");
+	for(int k = 0; k < NFIELDS; k++) {
+		if(!field_cmd[k] || F[k].hidden) continue;
+		field_cmd_name(k, fn, sizeof fn);
+		hm(g, "%s  ", fn);
+	}
+	hm(g, "\n");
+}
+
+static void
+draw_help(cairo_t *cr)
+{
+	const double w = help_w(), x = win_w - w, y0 = bar_h, h = win_h - 2 * bar_h;
+	GString *g = g_string_new("");
+	size_t refs_at;
+	int tw, th;
+	help_text(g, &refs_at);
+	pango_layout_set_width(hlay, (int)((w - 3 * pad) * PANGO_SCALE));
+	if(help_to_refs) {
+		char *pre = g_strndup(g->str, refs_at);
+		pango_layout_set_markup(hlay, pre, -1);
+		pango_layout_get_pixel_size(hlay, &tw, &th);
+		help_scroll = th;
+		help_to_refs = 0;
+		g_free(pre);
+	}
+	if(!pango_parse_markup(g->str, -1, 0, NULL, NULL, NULL, NULL)) {
+		g_string_assign(g, "(the help text did not parse)");
+	}
+	pango_layout_set_markup(hlay, g->str, -1);
+	pango_layout_get_pixel_size(hlay, &tw, &th);
+	if(help_scroll > th - h / 2) help_scroll = fmax(0, th - h / 2);
+	fill_rect(cr, x, y0, w, h, &c_hdr_bg);
+	fill_rect(cr, x, y0, lw, h, &c_accent);
+	cairo_save(cr);
+	cairo_rectangle(cr, x, y0, w, h);
+	cairo_clip(cr);
+	set_color(cr, &c_text);
+	cairo_move_to(cr, x + 2 * pad, y0 + pad - help_scroll);
+	pango_cairo_show_layout(cr, hlay);
+	cairo_restore(cr);
+	g_string_free(g, TRUE);
+}
+
+/* above the status bar: the minibuffer's candidates, or what may follow a prefix key */
+static void
+draw_popup(cairo_t *cr)
+{
+	static Cand wk[64];
+	const int which = !prompt.open && *pending && !describing;
+	const Cand *list = cand;
+	int n = ncand, rows, first = 0, sel = -1;
+	double y, h, nw = 0;
+	char b[64];
+	if(which) {
+		const size_t pl = strlen(pending);
+		n = 0;
+		for(int i = 0; i < NBINDS && n < 64; i++)
+			if(!strncmp(binds[i].keys, pending, pl) && binds[i].keys[pl] == ' ') {
+				const Cmd *c = cmd_find(binds[i].cmd);
+				snprintf(wk[n].name, sizeof wk[n].name, "%s", binds[i].keys + pl + 1);
+				snprintf(wk[n].note, sizeof wk[n].note, "%s  %s", binds[i].cmd, c ? c->doc : "");
+				n++;
+			}
+		list = wk;
+	} else if(!prompt.open)
+		return;
+	if(!n) return;
+	rows = (int)fmin(n, fmin(12, fmax(3, (win_h - 3 * bar_h) / row_h / 2)));
+	if(!which) {
+		sel = prompt.sel;
+		if(sel >= 0) {
+			if(sel < prompt.top) prompt.top = sel;
+			if(sel >= prompt.top + rows) prompt.top = sel - rows + 1;
+		}
+		if(prompt.top > n - rows) prompt.top = n - rows;
+		if(prompt.top < 0) prompt.top = 0;
+		first = prompt.top;
+	}
+	h = rows * row_h + pad;
+	y = win_h - bar_h - h;
+	for(int i = 0; i < n; i++) nw = fmax(nw, text_width(list[i].name));
+	nw = fmin(nw, win_w * 0.45);
+	fill_rect(cr, 0, y, win_w, h, &c_hdr_bg);
+	fill_rect(cr, 0, y, win_w, lw, &c_accent);
+	for(int i = 0; i < rows && first + i < n; i++) {
+		const Cand *c = &list[first + i];
+		const double ry = y + pad / 2 + i * row_h;
+		if(first + i == sel) fill_rect(cr, 0, ry, win_w, row_h, &c_sel_fill);
+		draw_text(cr, c->name, 2 * pad, ry, nw, 0, first + i == sel || (!which && prompt.kind <= P_SAVE && c->id) ? &c_accent : &c_fg);
+		draw_text(cr, c->note, 4 * pad + nw, ry, win_w - nw - 6 * pad - char_w * 9, 0, &c_dim);
+	}
+	snprintf(b, sizeof b, "%d/%d", sel >= 0 ? sel + 1 : 0, n);
+	if(!which) draw_text(cr, b, win_w - char_w * 9 - pad, y + pad / 2, char_w * 9, 1, &c_dim);
+}
+
+/* a reference's thumbnail being dragged: its name under the pointer */
+static void
+draw_drag(cairo_t *cr)
+{
+	char b[32];
+	if(drag_ref < 0 || abs(mx - drag_x) + abs(my - drag_y) <= (int)row_h / 2) return;
+	snprintf(b, sizeof b, "<image%d>", drag_ref + 1);
+	chip(cr, b, mx + pad, my - row_h / 2, row_h, &c_bg, &c_accent);
+}
+
+/* C-x C-= and C-x C--: everything is measured in the font's line, so a new font is a new size */
+static void setup_font(void);
+
+static void
+apply_scale(void)
+{
+	if(!dpy && !surface) return;
+	g_object_unref(layout);
+	g_object_unref(wrap);
+	g_object_unref(hlay);
+	g_object_unref(pctx);
+	g_object_unref(fontmap);
+	dpi = dpi0 * ui_scale;
+	setup_font();
+	resize(win_w, win_h);
+	layout_panel();
+	scroll_to_focus();
+	set_message(&c_dim, "letters at %.0f %%", ui_scale * 100);
+}
+
 /* ------------------------------------------------------------------- mouse */
+
+static void
+canvas_to_image(int x, int y, double *ix, double *iy)
+{
+	*ix = (x - round(ox)) / zoom;
+	*iy = (y - round(oy)) / zoom;
+}
 
 static void
 button(XButtonEvent *e)
 {
 	const int ctrl = e->state & ControlMask;
-	if(help_open) { help_open = 0; return; }
+	/* the help pane: the wheel scrolls it */
+	if(help_open && e->x >= win_w - help_w() && e->y > bar_h && e->y < win_h - bar_h) {
+		if(e->button == Button4) help_scroll = fmax(0, help_scroll - 3 * row_h);
+		else if(e->button == Button5) help_scroll += 3 * row_h;
+		return;
+	}
 	if(e->x < panel_w && e->y > bar_h && e->y < win_h - bar_h) {
 		int k = field_at(e->x, e->y);
 		if(e->button == Button4 || e->button == Button5) {
@@ -2620,10 +4449,12 @@ button(XButtonEvent *e)
 		}
 		if(e->button == Button2) {
 			if(k >= 0 && F[k].kind != F_SECTION) set_focus(k);
+			if(is_text(focus)) F[focus].caret = text_index_at(focus, e->x, e->y);
 			request_paste(XA_PRIMARY);
 			return;
 		}
 		if(k >= 0 && F[k].kind != F_SECTION && e->button == Button1) {
+			if(prompt.open) prompt.open = 0;
 			set_focus(k);
 			if(F[k].kind == F_BOOL) F[k].v = !F[k].v;
 			else if(F[k].kind == F_CHOICE || F[k].kind == F_SIZE) {
@@ -2632,15 +4463,22 @@ button(XButtonEvent *e)
 				if(e->x > vx) adjust(k, e->x < vx + (panel_w - vx) / 2 ? -1 : 1, 0);
 			} else if(F[k].kind == F_REFS) {
 				double ty = e->y - (bar_h + pad + F[k].y - panel_scroll) - row_h;
-				if(ty >= 0) F[k].cur = (int)(ty / (thumb_h + pad));
-				if(F[k].cur >= F[k].npics) F[k].cur = F[k].npics ? F[k].npics - 1 : 0;
-			} else if(is_text(k))
-				F[k].caret = F[k].text.n;
+				if(ty >= 0 && F[k].npics) {
+					F[k].cur = (int)(ty / (thumb_h + pad));
+					if(F[k].cur >= F[k].npics) F[k].cur = F[k].npics - 1;
+					/* a thumbnail picked up: dropped on a prompt it names itself there */
+					drag_ref = F[k].cur, drag_x = e->x, drag_y = e->y;
+				}
+			} else if(is_text(k)) {
+				F[k].caret = text_index_at(k, e->x, e->y);
+				F[k].mark_on = 0;
+			}
 		}
 		return;
 	}
 	/* the history strip */
-	if(nhist && e->y >= win_h - bar_h - strip_h && e->y < win_h - bar_h && e->x >= canvas_x() && e->button == Button1) {
+	if(nhist && !mask_mode && e->y >= win_h - bar_h - strip_h && e->y < win_h - bar_h && e->x >= canvas_x() &&
+	   e->x < canvas_x() + canvas_w() && e->button == Button1) {
 		double x = canvas_x() + canvas_w() - pad, th = strip_h - 2 * pad;
 		for(int i = nhist - 1; i >= 0; i--) {
 			double w = th * hist[i].pic.w / hist[i].pic.h;
@@ -2651,10 +4489,37 @@ button(XButtonEvent *e)
 		return;
 	}
 	/* the canvas */
-	if(e->button == Button4) zoom_at(ZOOM_STEP, e->x, e->y);
-	else if(e->button == Button5) zoom_at(1 / ZOOM_STEP, e->x, e->y);
-	else if(e->button == Button2 || e->button == Button1) {
+	if(e->button == Button4 || e->button == Button5) {
+		if(mask_mode && ctrl) mask_brush(e->button == Button4 ? 1.25 : 0.8);
+		else zoom_at(e->button == Button4 ? ZOOM_STEP : 1 / ZOOM_STEP, e->x, e->y);
+	} else if(mask_mode && !job.running && (e->button == Button1 || e->button == Button3)) {
+		mask_check();
+		if(!mask_mode) return;
+		stroke = e->button == Button3 || (e->state & ShiftMask) ? -1 : 1;
+		mask_push();
+		canvas_to_image(e->x, e->y, &stroke_x, &stroke_y);
+		mask_line(stroke_x, stroke_y, stroke_x, stroke_y);
+	} else if(e->button == Button2 || e->button == Button1) {
 		drag_pan = 1, pan_x0 = e->x, pan_y0 = e->y, pan_ox0 = ox, pan_oy0 = oy;
+	}
+}
+
+static void
+button_release(XButtonEvent *e)
+{
+	drag_pan = 0;
+	if(stroke) {
+		stroke = 0;
+		if(mask_mode) mask_commit();
+	}
+	if(drag_ref >= 0) {
+		const int i = drag_ref, k = field_at(e->x, e->y);
+		const int moved = abs(e->x - drag_x) + abs(e->y - drag_y) > (int)row_h / 2;
+		drag_ref = -1;
+		if(moved && (k == K_PROMPT || k == K_NEG) && i < F[K_REFS].npics)
+			insert_image_name(k, text_index_at(k, e->x, e->y), i + 1);
+		else if(moved)
+			set_message(&c_dim, "drop the thumbnail on the prompt: it names itself there as <image%d>", i + 1);
 	}
 }
 
@@ -2662,7 +4527,12 @@ static void
 motion(XMotionEvent *e)
 {
 	mx = e->x, my = e->y;
-	if(drag_pan) {
+	if(stroke && mask_mode) {
+		double ix, iy;
+		canvas_to_image(e->x, e->y, &ix, &iy);
+		mask_line(stroke_x, stroke_y, ix, iy);
+		stroke_x = ix, stroke_y = iy;
+	} else if(drag_pan) {
 		const Pic *p = canvas_pic();
 		ox = pan_ox0 + e->x - pan_x0;
 		oy = pan_oy0 + e->y - pan_y0;
@@ -2709,12 +4579,16 @@ setup_font(void)
 	wrap = pango_layout_new(pctx);
 	pango_layout_set_font_description(wrap, fd);
 	pango_layout_set_wrap(wrap, PANGO_WRAP_WORD_CHAR);
+	hlay = pango_layout_new(pctx);
+	pango_layout_set_font_description(hlay, fd);
+	pango_layout_set_wrap(hlay, PANGO_WRAP_WORD_CHAR);
 	m = pango_context_get_metrics(pctx, fd, NULL);
 	line_h = ceil((pango_font_metrics_get_ascent(m) + pango_font_metrics_get_descent(m)) / (double)PANGO_SCALE);
 	char_w = pango_font_metrics_get_approximate_digit_width(m) / (double)PANGO_SCALE;
 	pango_font_metrics_unref(m);
 	pango_font_description_free(fd);
 	if(line_h < 1) line_h = 1;
+	pango_layout_set_indent(hlay, -(int)(2 * char_w * PANGO_SCALE));  /* wrapped lines hang under the first */
 	pad = round(line_h / 4);
 	row_h = line_h + pad;
 	bar_h = row_h + pad;
@@ -2748,6 +4622,7 @@ setup_x(void)
 		exit(1);
 	}
 	read_dpi();
+	dpi0 = dpi;
 	setup_font();
 	win_w = (int)round(dpi / 96 * 1200), win_h = (int)round(dpi / 96 * 760);
 	if(win_w > DisplayWidth(dpy, DefaultScreen(dpy)) - 40) win_w = DisplayWidth(dpy, DefaultScreen(dpy)) - 40;
@@ -2830,6 +4705,7 @@ selection(XSelectionEvent *e)
 static int
 render_png(const char *out, int w, int h, char **pics, int npics)
 {
+	dpi0 = dpi;
 	setup_font();
 	surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
 	resize(w, h);
@@ -2861,8 +4737,8 @@ usage(void)
 	      "       pinsel -R out.png [-W width] [-H height] [-d dpi] [-P picture]... [prompt]\n"
 	      "  -s  host:port of a WebUI-style image server (default " DEFAULT_SERVER ")\n"
 	      "  -f  font, pango style (default \"" DEFAULT_FONT "\")\n"
-	      "  -o  where Ctrl+S saves (default .)\n"
-	      "F1 in the window lists the keys.\n", stderr);
+	      "  -o  where C-x C-s saves (default .)\n"
+	      "The keys are emacs's: F1 (or C-h ?) in the window shows them, M-x runs any command.\n", stderr);
 	exit(2);
 }
 
@@ -2919,7 +4795,9 @@ main(int argc, char **argv)
 				break;
 			case KeyPress: key(&ev.xkey); break;
 			case ButtonPress: button(&ev.xbutton); break;
-			case ButtonRelease: drag_pan = 0; break;
+			case ButtonRelease: button_release(&ev.xbutton); break;
+			case SelectionRequest: selection_request(&ev.xselectionrequest); break;
+			case SelectionClear: if(ev.xselectionclear.selection == a_clip) clip_owned = 0; break;
 			case MotionNotify: motion(&ev.xmotion); break;
 			case LeaveNotify: mx = my = -1; break;
 			case FocusIn: if(xic) XSetICFocus(xic); break;
