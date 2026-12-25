@@ -11,8 +11,13 @@ Plain C, Xlib, cairo and pango, like nebu, veda, xfiles and ocr_tool: black, whi
 window at 96 dpi and at 290.
 
 ```
-pinsel [-s host:port] [-f font] [-o directory] [prompt]
+pinsel [-s host:port] [-f font] [-o directory] [-g WxH] [prompt]
 ```
+
+The window opens sized by the font (at most half the screen wide and 60 % high); `-g 1600x1000`
+gives it a size in pixels. `-s` is only where it starts: `C-c c` (or a click on the server's name in the top bar)
+connects to another server from inside pinsel. pinsel offers the servers that answered
+before; it keeps them in `~/.config/pinsel/servers`.
 
 ![pinsel: an edit with two reference pictures named in the prompt](screenshots/main.png)
 
@@ -110,7 +115,9 @@ The keys are emacs's.
 | C-c s, C-c R, C-c I | settings / reference / init picture from the shown one |
 | C-c n, C-c x | new seed, random seed |
 | C-x C-s, C-x C-w | save, save as |
-| wheel, + - 0 1, C-l, middle drag | zoom, fit, 100 %, pan (the keys not on a number row, where they type) |
+| wheel over the rows, their scroll bar, C-v, M-v | scroll the rows (the wheel changes no value) |
+| wheel over the picture, + - 0 1, C-l, middle drag | zoom, fit, 100 %, pan (the keys not on a number row, where they type) |
+| C-c c, a click on the server's name | connect to another server (the ones used before are offered) |
 | F5 | ask the server again |
 | C-x C-c | quit |
 

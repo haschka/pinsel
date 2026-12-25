@@ -244,12 +244,20 @@ typedef struct {
 	unsigned char *bytes;
 	size_t nbytes;
 	char *name;
+	cairo_surface_t *th;       /* the thumbnail, scaled once: a camera's picture is slow to scale */
+	int thw, thh;
 } Pic;
+
+/* the canvas's picture at its zoom, below 1: scaled once a zoom (one, for the picture shown) */
+static cairo_surface_t *view, *view_src;
+static double view_z;
 
 static void
 pic_free(Pic *p)
 {
+	if(p->s && p->s == view_src) view_src = NULL;
 	if(p->s) cairo_surface_destroy(p->s);
+	if(p->th) cairo_surface_destroy(p->th);
 	free(p->bytes);
 	free(p->name);
 	memset(p, 0, sizeof *p);
@@ -724,6 +732,10 @@ static struct {
 	int est, est_measured, image, images;
 	double est_per, est_left, t_est;
 	char phase[24];
+	char local[64];            /* pinsel's own phase before the server's: encoding, sending */
+	json_object *req;          /* the request without its pictures, until the thread sends it */
+	struct { const char *key; int as_string, n; unsigned char *b[MAX_REFS]; size_t nb[MAX_REFS]; } sets[3];
+	int nsets;
 	double t_cancel;           /* when Esc asked the server to stop */
 	Pic preview;
 	int preview_new;
@@ -790,6 +802,7 @@ progress_thread(void *arg)
 			if(step != job.step) job.t_change = now();
 			job.step = step;
 			job.steps = steps;
+			if(step > 0) job.local[0] = 0;
 		}
 		/* qi's estimate: measured step times, the decode, the pictures to come */
 		json_object *q;
@@ -804,6 +817,7 @@ progress_thread(void *arg)
 			if(json_object_object_get_ex(q, "images", &v)) job.images = json_object_get_int(v);
 			if(json_object_object_get_ex(q, "phase", &v) && json_object_is_type(v, json_type_string))
 				snprintf(job.phase, sizeof job.phase, "%s", json_object_get_string(v));
+			if(job.phase[0]) job.local[0] = 0;   /* the server has it */
 		}
 		pthread_mutex_unlock(&lock);
 		if(json_object_object_get_ex(j, "current_image", &img) && json_object_is_type(img, json_type_string) &&
@@ -835,8 +849,44 @@ job_thread(void *arg)
 	pthread_t pt;
 	Buf r = { 0 };
 	long code;
-	const int progress = !pthread_create(&pt, NULL, progress_thread, NULL);
+	int progress;
 	(void)arg;
+	/* the pictures into the request here, not on the main thread: base64 of a camera's photo
+	 * is tens of megabytes; the status bar says so meanwhile */
+	{
+		size_t total = 0;
+		char *body;
+		for(int i = 0; i < job.nsets; i++)
+			for(int k = 0; k < job.sets[i].n; k++) total += job.sets[i].nb[k];
+		if(total) {
+			pthread_mutex_lock(&lock);
+			snprintf(job.local, sizeof job.local, "encoding pictures (%.1f MB)", total / 1e6);
+			pthread_mutex_unlock(&lock);
+			wake();
+		}
+		for(int i = 0; i < job.nsets; i++) {
+			json_object *a = job.sets[i].as_string ? NULL : json_object_new_array();
+			for(int k = 0; k < job.sets[i].n; k++) {
+				char *b = b64_encode(job.sets[i].b[k], job.sets[i].nb[k]);
+				if(a) json_object_array_add(a, json_object_new_string(b));
+				else json_object_object_add(job.req, job.sets[i].key, json_object_new_string(b));
+				free(b);
+				free(job.sets[i].b[k]);
+				job.sets[i].b[k] = NULL;
+			}
+			if(a) json_object_object_add(job.req, job.sets[i].key, a);
+		}
+		/* base64 has many '/': unescaped, the body is smaller and quicker to write */
+		body = xstrdup(json_object_to_json_string_ext(job.req, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+		json_object_put(job.req);
+		job.req = NULL;
+		pthread_mutex_lock(&lock);
+		job.body = body;
+		if(total) snprintf(job.local, sizeof job.local, "sending %.1f MB", strlen(body) / 1e6);
+		pthread_mutex_unlock(&lock);
+		wake();
+	}
+	progress = !pthread_create(&pt, NULL, progress_thread, NULL);
 	code = http(job.endpoint, job.body, &r, 0, &job.abort);
 	pthread_mutex_lock(&lock);
 	job.stop = 1;
@@ -951,14 +1001,23 @@ names_of(json_object *arr, int *n)
 
 /* asks everything into locals, then replaces the whole answer at once: a server that stopped
  * answering leaves ok 0 and no lists */
+static void servers_remember(const char *s);
+static unsigned server_gen;    /* counts connects: an answer of the server before is dropped */
+
 static void *
 caps_thread(void *arg)
 {
 	Buf r = { 0 };
-	json_object *j, *v, *qi = NULL;
-	char **samplers = NULL, **scheds = NULL;
-	int nsamplers = 0, nscheds = 0, ok = 0;
+	json_object *j, *v, *qi;
+	char **samplers, **scheds;
+	int nsamplers, nscheds, ok;
+	unsigned gen;
 	(void)arg;
+again:
+	qi = NULL, samplers = scheds = NULL, nsamplers = nscheds = ok = 0;
+	pthread_mutex_lock(&lock);
+	gen = server_gen;
+	pthread_mutex_unlock(&lock);
 	if(http("/qi/v1/capabilities", NULL, &r, 10, NULL) == 200 && (qi = json_tokener_parse(r.d))) {
 		ok = 1;
 		if(json_object_object_get_ex(qi, "samplers", &v)) samplers = names_of(v, &nsamplers);
@@ -978,6 +1037,14 @@ caps_thread(void *arg)
 		}
 	}
 	pthread_mutex_lock(&lock);
+	if(gen != server_gen) {
+		/* connected elsewhere meanwhile: ask the new one */
+		pthread_mutex_unlock(&lock);
+		if(qi) json_object_put(qi);
+		strv_free(samplers, nsamplers);
+		strv_free(scheds, nscheds);
+		goto again;
+	}
 	if(caps.qi) json_object_put(caps.qi);
 	strv_free(caps.samplers, caps.nsamplers);
 	strv_free(caps.scheds, caps.nscheds);
@@ -1064,7 +1131,7 @@ caps_apply(void)
 	if(!caps.ok) {
 		pthread_mutex_unlock(&lock);
 		if(!job.running) state = S_OFFLINE;
-		set_message(&c_error, "%s does not answer - F5 asks again", server);
+		set_message(&c_error, "%s does not answer - F5 asks again, C-c c connects to another", server);
 		return;
 	}
 	if(caps.nsamplers)
@@ -1127,6 +1194,7 @@ caps_apply(void)
 	}
 	if(state == S_OFFLINE) state = S_IDLE;
 	set_message(&c_ok, "%s ready%s%s", server, *model_name ? " - " : "", model_name);
+	if(wake_fd[1] >= 0) servers_remember(server);  /* a server that answered is offered by C-c c (not in -R) */
 }
 
 /* ------------------------------------------------------------------ request */
@@ -1193,7 +1261,9 @@ request_json(int with_images)
 		json_object_object_add(o, "denoising_strength", json_object_new_double(F[K_HR_STRENGTH].v));
 		json_object_object_add(o, "hr_upscaler", json_object_new_string(F[K_HR_UPSCALER].choices[F[K_HR_UPSCALER].ch]));
 	}
-	if(with_images) {
+	if(with_images < 0) {
+		/* the pictures are added by the job's thread (start_job copies them) */
+	} else if(with_images) {
 		add_pics(o, "extra_images", &F[K_REFS], 0);
 		if(img2img) {
 			add_pics(o, "init_images", &F[K_INIT], 0);
@@ -1216,6 +1286,10 @@ job_clear(void)
 	free(job.body);
 	free(job.params);
 	free(job.reply.d);
+	for(int i = 0; i < job.nsets; i++)
+		for(int k = 0; k < job.sets[i].n; k++) free(job.sets[i].b[k]), job.sets[i].b[k] = NULL;
+	job.nsets = 0;
+	if(job.req) json_object_put(job.req), job.req = NULL;
 	job.body = job.params = NULL;
 	memset(&job.reply, 0, sizeof job.reply);
 }
@@ -1243,9 +1317,30 @@ start_job(void)
 		set_message(&c_dim, "%d × %d is %d × %d with an init picture (sides of 32)", ow, oh, F[K_SIZE].w, F[K_SIZE].h);
 		snapped = 1;
 	}
-	o = request_json(1);
-	job.body = xstrdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
-	json_object_put(o);
+	/* the request without its pictures, and copies of their bytes: the thread encodes them */
+	job.req = request_json(-1);
+	job.nsets = 0;
+	{
+		const int img2img = F[K_INIT].npics && !F[K_INIT].hidden;
+		const struct { const char *key; int k, as_string, on; } want[3] = {
+			{ "extra_images", K_REFS, 0, !F[K_REFS].hidden && F[K_REFS].npics },
+			{ "init_images", K_INIT, 0, img2img },
+			{ "mask", K_MASK, 1, img2img && F[K_MASK].npics && !F[K_MASK].hidden },
+		};
+		for(int i = 0; i < 3; i++) {
+			const Field *f = &F[want[i].k];
+			if(!want[i].on) continue;
+			job.sets[job.nsets].key = want[i].key;
+			job.sets[job.nsets].as_string = want[i].as_string;
+			job.sets[job.nsets].n = want[i].as_string ? 1 : f->npics;
+			for(int k = 0; k < job.sets[job.nsets].n; k++) {
+				job.sets[job.nsets].b[k] = xmalloc(f->pics[k].nbytes);
+				memcpy(job.sets[job.nsets].b[k], f->pics[k].bytes, f->pics[k].nbytes);
+				job.sets[job.nsets].nb[k] = f->pics[k].nbytes;
+			}
+			job.nsets++;
+		}
+	}
 	/* the request as it is now goes with the pictures, whatever is edited while they paint */
 	o = request_json(0);
 	job.params = xstrdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
@@ -1265,6 +1360,7 @@ start_job(void)
 	job.t_change = 0;
 	job.est = job.est_measured = job.image = job.images = 0;
 	job.phase[0] = 0;
+	job.local[0] = 0;
 	pic_free(&job.preview);
 	job.preview_new = 0;
 	pthread_mutex_unlock(&lock);
@@ -1408,10 +1504,12 @@ static PangoContext *pctx;
 static PangoLayout *layout, *wrap, *hlay;   /* single line / wrapped / the help pane */
 static PangoFontMap *fontmap;
 static int win_w = 1400, win_h = 900;
+static int geom_w, geom_h;     /* -g WxH */
 static double dpi0, ui_scale = 1;   /* Xft.dpi (or -d), and C-x C-= / C-x C-- */
 static double dpi = 96, line_h, char_w, row_h, bar_h, pad, lw;
 static double panel_w, label_w, label_w0, thumb_h, strip_h, panel_scroll;
 static int help_open, help_to_refs;
+static double server_x0, server_x1;   /* the server's name in the top bar: a click connects */
 static double help_scroll;
 /* dragging a reference's thumbnail onto the prompt types its <imageN> there */
 static int drag_ref = -1, drag_x, drag_y;
@@ -1434,7 +1532,7 @@ static int mx = -1, my = -1, drag_pan, pan_x0, pan_y0;
 static double pan_ox0, pan_oy0;
 
 /* the minibuffer: a prompt in the status bar, nebu style, with emacs completion above it */
-enum { P_PATH, P_SAVE, P_COMMAND, P_DESCRIBE, P_VALUE, P_IMGREF };
+enum { P_PATH, P_SAVE, P_COMMAND, P_DESCRIBE, P_VALUE, P_IMGREF, P_SERVER };
 static struct {
 	int open, kind;
 	const char *label;
@@ -1444,6 +1542,7 @@ static struct {
 	int mark_on;
 	int target;                /* P_PATH and P_VALUE: the field */
 	int sel, top;              /* the chosen candidate (-1 none), the first one shown */
+	int moved;                 /* C-n / C-p chose one: RET takes it rather than the text */
 } prompt;
 
 typedef struct { char name[PATH_MAX]; char note[256]; int id; } Cand;
@@ -1702,6 +1801,50 @@ panel_total(void)
 	return F[NFIELDS - 1].y + F[NFIELDS - 1].hgt;
 }
 
+static int drag_bar;           /* the rows' scroll bar is being dragged */
+static double last_draw;       /* when the window was last drawn */
+
+static double
+panel_view(void)
+{
+	return win_h - 2 * bar_h - 2 * pad;
+}
+
+static void
+panel_scroll_to(double v)
+{
+	panel_scroll = fmax(0, fmin(v, panel_total() - panel_view()));
+}
+
+/* the rows' scroll bar: 0 when everything fits; else the thumb's top and length, and the track */
+static int
+panel_bar(double *ty, double *tl, double *track)
+{
+	const double view = panel_view(), total = panel_total(), y0 = bar_h + pad;
+	double len;
+	if(total <= view + 0.5) return 0;
+	len = fmax(row_h, view * view / total);
+	if(ty) *ty = y0 + (view - len) * panel_scroll / (total - view);
+	if(tl) *tl = len;
+	if(track) *track = view;
+	return 1;
+}
+
+/* how close to the panel's right edge a press takes the bar (wider than it is drawn) */
+static double
+bar_grab(void)
+{
+	return fmax(pad * 2, char_w * 1.5);
+}
+
+static void
+bar_drag_to(int y)
+{
+	double ty, tl, view;
+	if(!panel_bar(&ty, &tl, &view)) return;
+	panel_scroll_to((y - (bar_h + pad) - tl / 2) / (view - tl) * (panel_total() - panel_view()));
+}
+
 /* keep the focused row inside the panel */
 static void
 scroll_to_focus(void)
@@ -1716,17 +1859,30 @@ scroll_to_focus(void)
 }
 
 static void
-draw_thumb(cairo_t *cr, const Pic *p, double x, double y, double h, double maxw)
+draw_thumb(cairo_t *cr, const Pic *cp, double x, double y, double h, double maxw)
 {
+	Pic *p = (Pic *)cp;        /* only its cached thumbnail changes */
 	double s = h / p->h, w = p->w * s;
+	int tw, th;
 	if(w > maxw) s = maxw / p->w, w = maxw;
+	tw = (int)ceil(w), th = (int)ceil(p->h * s);
+	if(tw < 1 || th < 1) return;
+	if(!p->th || p->thw != tw || p->thh != th) {
+		cairo_t *t;
+		if(p->th) cairo_surface_destroy(p->th);
+		p->th = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
+		p->thw = tw, p->thh = th;
+		t = cairo_create(p->th);
+		cairo_scale(t, s, s);
+		cairo_set_source_surface(t, p->s, 0, 0);
+		cairo_pattern_set_filter(cairo_get_source(t), CAIRO_FILTER_GOOD);
+		cairo_paint(t);
+		cairo_destroy(t);
+	}
 	cairo_save(cr);
 	cairo_rectangle(cr, x, y, w, p->h * s);
 	cairo_clip(cr);
-	cairo_translate(cr, x, y);
-	cairo_scale(cr, s, s);
-	cairo_set_source_surface(cr, p->s, 0, 0);
-	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+	cairo_set_source_surface(cr, p->th, round(x), round(y));
 	cairo_paint(cr);
 	cairo_restore(cr);
 	set_color(cr, &c_grid);
@@ -1820,6 +1976,16 @@ draw_panel(cairo_t *cr)
 	}
 	cairo_restore(cr);
 	fill_rect(cr, panel_w - lw, bar_h, lw, win_h - 2 * bar_h, &c_grid);
+	{
+		/* where the view is among the rows */
+		double ty, tl, view;
+		if(panel_bar(&ty, &tl, &view)) {
+			const double bw = fmax(3 * lw, round(char_w * 0.6)), bx = panel_w - lw - bw - lw;
+			const int hot = drag_bar || (mx >= panel_w - bar_grab() && mx < panel_w && my > bar_h && my < win_h - bar_h);
+			fill_rect(cr, bx, bar_h + pad, bw, view, &c_grid);
+			fill_rect(cr, bx, ty, bw, tl, hot ? &c_accent : &c_dim);
+		}
+	}
 }
 
 /* the main thread's pictures only: the progress thread's preview reaches it as live */
@@ -1882,10 +2048,11 @@ draw_canvas(cairo_t *cr)
 	cairo_rectangle(cr, canvas_x(), canvas_y(), canvas_w(), canvas_h());
 	cairo_clip(cr);
 	if(!p) {
-		const char *s = state == S_OFFLINE ? "no server - F5 asks again" : job.running ? "waiting for the first step" :
+		const char *s = state == S_OFFLINE ? "no server - C-c c connects" : job.running ? "waiting for the first step" :
 			"C-c C-c paints    F1 help    M-x any command";
-		double w = text_width(s);
-		draw_text(cr, s, canvas_x() + (canvas_w() - w) / 2, canvas_y() + canvas_h() / 2 - row_h / 2, w + 1, 0, &c_dim);
+		/* centred, and cut short with an ellipsis rather than past the canvas */
+		double w = fmin(text_width(s) + 1, canvas_w() - 4 * pad);
+		draw_text(cr, s, canvas_x() + (canvas_w() - w) / 2, canvas_y() + canvas_h() / 2 - row_h / 2, w, 0, &c_dim);
 		cairo_restore(cr);
 		return;
 	}
@@ -1902,15 +2069,41 @@ draw_canvas(cairo_t *cr)
 	} else {
 		if(fitted) zoom_fit();
 		cairo_translate(cr, round(ox), round(oy));
-		cairo_scale(cr, zoom, zoom);
-		cairo_set_source_surface(cr, p->s, 0, 0);
-		cairo_pattern_set_filter(cairo_get_source(cr), zoom >= 4 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
-		cairo_rectangle(cr, 0, 0, p->w, p->h);
-		cairo_fill(cr);
+		if(zoom < 1) {
+			/* smaller than its pixels: scaled once for this zoom, then only copied (a camera's
+			 * 12 MP scaled every frame would take the frame's whole time) */
+			const int vw = (int)ceil(p->w * zoom), vh = (int)ceil(p->h * zoom);
+			if(!view || view_src != p->s || view_z != zoom) {
+				cairo_t *t;
+				if(view) cairo_surface_destroy(view);
+				view = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, vw, vh);
+				view_src = p->s, view_z = zoom;
+				t = cairo_create(view);
+				cairo_scale(t, zoom, zoom);
+				cairo_set_source_surface(t, p->s, 0, 0);
+				cairo_pattern_set_filter(cairo_get_source(t), CAIRO_FILTER_GOOD);
+				cairo_paint(t);
+				cairo_destroy(t);
+			}
+			cairo_set_source_surface(cr, view, 0, 0);
+			cairo_rectangle(cr, 0, 0, vw, vh);
+			cairo_fill(cr);
+			cairo_scale(cr, zoom, zoom);
+		} else {
+			cairo_scale(cr, zoom, zoom);
+			cairo_set_source_surface(cr, p->s, 0, 0);
+			cairo_pattern_set_filter(cairo_get_source(cr), zoom >= 4 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+			cairo_rectangle(cr, 0, 0, p->w, p->h);
+			cairo_fill(cr);
+		}
 		if(mask_mode && mask_a8 && p == &F[K_INIT].pics[0]) {
-			/* what will be repainted, in red over the init picture */
+			/* what will be repainted, in red over the init picture; bilinear costs the
+			 * screen's pixels, not the mask's */
+			cairo_pattern_t *mp = cairo_pattern_create_for_surface(mask_a8);
+			cairo_pattern_set_filter(mp, zoom < 1 ? CAIRO_FILTER_BILINEAR : CAIRO_FILTER_NEAREST);
 			cairo_set_source_rgba(cr, 1, 0.25, 0.25, 0.55);
-			cairo_mask_surface(cr, mask_a8, 0, 0);
+			cairo_mask(cr, mp);
+			cairo_pattern_destroy(mp);
 		}
 	}
 	cairo_restore(cr);
@@ -1972,7 +2165,10 @@ draw_top(cairo_t *cr)
 		}
 	}
 	x += draw_text(cr, *model_name ? model_name : "model", x, y, win_w / 2.0 - x, 0, &c_fg) + 3 * pad;
-	x += draw_text(cr, server, x, y, win_w - x - rw, 0, &c_dim) + 3 * pad;
+	server_x0 = x;
+	x += draw_text(cr, server, x, y, win_w - x - rw, 0, &c_dim);
+	server_x1 = x;
+	x += 3 * pad;
 	if(shown >= 0 && shown < nhist && !job.running) {
 		const Result *r = &hist[shown];
 		if(r->seed >= 0) snprintf(buf, sizeof buf, "%d / %d   %d × %d   seed %lld", shown + 1, nhist, r->w, r->h, r->seed);
@@ -2012,6 +2208,7 @@ draw_bottom(cairo_t *cr)
 		case P_COMMAND: hint = "TAB completes   C-n C-p choose   RET runs   C-g quits"; break;
 		case P_DESCRIBE: hint = "TAB completes   RET describes   C-g quits"; break;
 		case P_IMGREF: hint = "C-n C-p choose   RET types it into the prompt   C-g quits"; break;
+		case P_SERVER: hint = "host:port or a URL   C-n C-p choose   RET connects   C-g quits"; break;
 		default: hint = ncand ? "TAB completes   C-n C-p choose   RET sets   C-g quits" : "RET sets   empty: the default   C-g quits";
 		}
 		double hw = text_width(hint) + 2 * pad;
@@ -2042,7 +2239,9 @@ draw_bottom(cairo_t *cr)
 		char left[32], pic[64] = "", elb[32];
 		duration(elb, sizeof elb, el);
 		if(job.images > 1) snprintf(pic, sizeof pic, "picture %d/%d · ", job.image + 1, job.images);
-		if(job.est && job.phase[0]) {
+		if(job.local[0]) {
+			snprintf(buf, sizeof buf, "%s · %s", job.local, elb);
+		} else if(job.est && job.phase[0]) {
 			/* the server's: counted down between its answers */
 			const char *ap = job.est_measured ? "" : "≈ ";
 			duration(left, sizeof left, fmax(0, job.est_left - (t - job.t_est)));
@@ -2973,6 +3172,81 @@ open_path(int k)
 	free(cwd);
 }
 
+/* the servers connected to, newest first, in $XDG_CONFIG_HOME/pinsel/servers */
+#define MAX_SERVERS 12
+
+static char *
+servers_path(void)
+{
+	return g_build_filename(g_get_user_config_dir(), "pinsel", "servers", NULL);
+}
+
+static int
+servers_read(char **out, int max)
+{
+	char *path = servers_path(), *text = NULL, *save = NULL;
+	int n = 0;
+	if(g_file_get_contents(path, &text, NULL, NULL))
+		for(char *l = strtok_r(text, "\r\n", &save); l && n < max; l = strtok_r(NULL, "\r\n", &save)) {
+			g_strstrip(l);
+			if(*l) out[n++] = xstrdup(l);
+		}
+	g_free(text);
+	g_free(path);
+	return n;
+}
+
+static void
+servers_remember(const char *s)
+{
+	char *list[MAX_SERVERS], *path = servers_path(), *dir = g_path_get_dirname(path);
+	int n = servers_read(list, MAX_SERVERS);
+	GString *g = g_string_new(s);
+	g_string_append_c(g, '\n');
+	for(int i = 0, kept = 1; i < n; i++) {
+		if(strcmp(list[i], s) && kept++ < MAX_SERVERS) g_string_append_printf(g, "%s\n", list[i]);
+		free(list[i]);
+	}
+	if(g_mkdir_with_parents(dir, 0700) || !g_file_set_contents(path, g->str, (gssize)g->len, NULL))
+		fprintf(stderr, "pinsel: cannot write %s\n", path);
+	g_string_free(g, TRUE);
+	g_free(dir);
+	g_free(path);
+}
+
+/* host:port or a URL; the old name stays allocated, as a thread may still be reading it */
+static void
+connect_to(const char *name)
+{
+	char *t = g_strstrip(g_strdup(name));
+	size_t n = strlen(t);
+	while(n && t[n - 1] == '/') t[--n] = 0;
+	if(!*t) {
+		g_free(t);
+		return;
+	}
+	if(job.running) {
+		set_message(&c_busy, "a painting is running - C-c C-k cancels it first");
+		g_free(t);
+		return;
+	}
+	server = t;
+	pthread_mutex_lock(&lock);
+	server_gen++;
+	pthread_mutex_unlock(&lock);
+	state = S_OFFLINE;
+	model_name[0] = 0;
+	if(dpy) {
+		char title[512];
+		snprintf(title, sizeof title, "pinsel - %s", server);
+		XStoreName(dpy, win, title);
+	}
+	servers_remember(server);
+	set_message(&c_dim, "asking %s", server);
+	caps_fetch();
+}
+
+static void c_connect(int a) { (void)a; prompt_open(P_SERVER, "connect to", -1, ""); }
 static void c_paint(int a) { (void)a; commit_number(focus); mask_check(); start_job(); }
 static void c_cancel(int a) { (void)a; if(job.running) cancel_job(); else set_message(&c_dim, "nothing is painting"); }
 static void
@@ -3367,6 +3641,8 @@ static const Cmd cmds[] = {
 	{ "keyboard-quit", c_quit_kbd, G_PAINT, CF_MINI, NULL, "leave a prefix, the minibuffer, a typed number or the mark" },
 	{ "escape", c_escape, G_PAINT, 0, NULL, "cancel the painting, else leave mask painting, a typed number, the help" },
 	{ "refresh-server", c_refresh, G_PAINT, 0, NULL, "ask the server for its model and options again" },
+	{ "connect", c_connect, G_PAINT, 0, "a click on the server's name in the top bar",
+	  "connect to another server: host:port or a URL; the ones used before are offered" },
 	{ "save-picture", c_save, G_PICTURES, 0, NULL, "save the shown picture in the -o folder" },
 	{ "save-picture-as", c_save_as, G_PICTURES, 0, NULL, "save the shown picture under a name" },
 	{ "previous-picture", c_prev_pic, G_PICTURES, 0, "[ (outside text)", "the session's previous picture" },
@@ -3374,8 +3650,8 @@ static const Cmd cmds[] = {
 	{ "first-picture", c_first_pic, G_PICTURES, 0, NULL, "the session's first picture" },
 	{ "last-picture", c_last_pic, G_PICTURES, 0, NULL, "the session's newest picture" },
 	{ "reuse-settings", c_reuse, G_PICTURES, 0, NULL, "the shown picture's prompt, size, steps, seed... back into the rows" },
-	{ "zoom-in", c_zoom_in, G_PICTURES, 0, "+  wheel (outside text and numbers)", "zoom into the picture" },
-	{ "zoom-out", c_zoom_out, G_PICTURES, 0, "-  wheel", "zoom out of the picture" },
+	{ "zoom-in", c_zoom_in, G_PICTURES, 0, "+ (outside text and numbers) · the wheel over the picture", "zoom into the picture" },
+	{ "zoom-out", c_zoom_out, G_PICTURES, 0, "- · the wheel over the picture", "zoom out of the picture" },
 	{ "zoom-fit", c_zoom_fit, G_PICTURES, 0, "0", "the whole picture in the window" },
 	{ "zoom-actual-size", c_zoom_one, G_PICTURES, 0, "1", "one screen pixel per picture pixel" },
 	{ "add-reference", c_add_ref, G_REFS, 0, "drop files", "add a picture file to the references: the newest is <imageN>" },
@@ -3402,7 +3678,7 @@ static const Cmd cmds[] = {
 	{ "next-row", c_next_row, G_ROWS, 0, "RET (outside text)", "the next row" },
 	{ "previous-row", c_prev_row, G_ROWS, 0, NULL, "the previous row" },
 	{ "go-to-prompt", c_go_prompt, G_ROWS, 0, NULL, "the prompt row" },
-	{ "scroll-rows-down", c_scroll_down, G_ROWS, 0, NULL, "the rows a page down" },
+	{ "scroll-rows-down", c_scroll_down, G_ROWS, 0, "the wheel over the rows, or their scroll bar", "the rows a page down (the wheel only scrolls; it changes no value)" },
 	{ "scroll-rows-up", c_scroll_up, G_ROWS, 0, NULL, "the rows a page up" },
 	{ "increase-more", c_inc_more, G_ROWS, 0, NULL, "a value ten steps up (the size four)" },
 	{ "decrease-more", c_dec_more, G_ROWS, 0, NULL, "a value ten steps down" },
@@ -3452,7 +3728,7 @@ typedef struct { const char *keys, *cmd; int arg; } Bind;
 static const Bind binds[] = {
 	{ "C-c C-c", "paint", 0 }, { "C-RET", "paint", 0 }, { "C-c C-k", "cancel-painting", 0 },
 	{ "ESC", "escape", 0 }, { "C-g", "keyboard-quit", 0 },
-	{ "<f5>", "refresh-server", 0 }, { "C-c g", "refresh-server", 0 },
+	{ "<f5>", "refresh-server", 0 }, { "C-c g", "refresh-server", 0 }, { "C-c c", "connect", 0 },
 	{ "C-x C-s", "save-picture", 0 }, { "C-x C-w", "save-picture-as", 0 }, { "C-x C-c", "quit", 0 },
 	{ "M-p", "previous-picture", 0 }, { "M-n", "next-picture", 0 }, { "C-c s", "reuse-settings", 0 },
 	{ "C-l", "zoom-fit", 0 },
@@ -3667,6 +3943,7 @@ cands_update(void)
 	char keys[160], note[256], fn[64];
 	ncand = 0;
 	prompt.top = 0;
+	prompt.moved = 0;
 	switch(prompt.kind) {
 	case P_PATH:
 	case P_SAVE:
@@ -3699,6 +3976,20 @@ cands_update(void)
 		if(!*q) {
 			prompt.sel = f->ch < ncand ? f->ch : 0;
 			return;
+		}
+	} break;
+	case P_SERVER: {
+		char *list[MAX_SERVERS + 2];
+		int n = servers_read(list, MAX_SERVERS);
+		int have_now = 0, have_def = 0;
+		for(int i = 0; i < n; i++) have_now |= !strcmp(list[i], server), have_def |= !strcmp(list[i], DEFAULT_SERVER);
+		if(!have_now) list[n++] = xstrdup(server);
+		if(!have_def) list[n++] = xstrdup(DEFAULT_SERVER);
+		for(int i = 0; i < n; i++) {
+			if(!*q || strcasestr(list[i], q))
+				cand_add(list[i], !strcmp(list[i], server) ? (state == S_OFFLINE ? "now - not answering" : "now") :
+					!strcmp(list[i], DEFAULT_SERVER) ? "the default (qi-serve, WebUI)" : "used before", i);
+			free(list[i]);
 		}
 	} break;
 	case P_IMGREF:
@@ -3870,6 +4161,10 @@ prompt_accept(void)
 	case P_VALUE:
 		value_accept(target, t);
 		break;
+	case P_SERVER:
+		if((prompt.moved || !*t) && sel >= 0 && sel < ncand) connect_to(cand[sel].name);
+		else connect_to(t);
+		break;
 	case P_IMGREF: {
 		int n = sel >= 0 && sel < ncand ? cand[sel].id : 0;
 		if(!n && sscanf(t, "%*[^0-9]%d", &n) != 1 && sscanf(t, "%d", &n) != 1) n = 0;
@@ -3899,6 +4194,7 @@ mini_key(const char *kn)
 		prompt.sel = prompt.sel < 0 ? (d > 0 ? 0 : ncand - 1) : prompt.sel + d;
 		if(prompt.sel < 0) prompt.sel = 0;
 		if(prompt.sel >= ncand) prompt.sel = ncand - 1;
+		prompt.moved = 1;
 		return 1;
 	}
 	return 0;
@@ -4118,9 +4414,10 @@ static void
 dnd_message(XClientMessageEvent *e)
 {
 	XEvent r = { 0 };
-	if(e->message_type == a_xdnd_enter) {
+	/* every XDND message names its source: the reply goes there, not to one remembered */
+	if(e->message_type == a_xdnd_enter || e->message_type == a_xdnd_position || e->message_type == a_xdnd_drop)
 		dnd_source = (Window)e->data.l[0];
-	} else if(e->message_type == a_xdnd_position) {
+	if(e->message_type == a_xdnd_position) {
 		int rx = (int)(e->data.l[2] >> 16), ry = (int)(e->data.l[2] & 0xffff);
 		Window child;
 		XTranslateCoordinates(dpy, DefaultRootWindow(dpy), win, rx, ry, &dnd_x, &dnd_y, &child);
@@ -4428,6 +4725,10 @@ static void
 button(XButtonEvent *e)
 {
 	const int ctrl = e->state & ControlMask;
+	if(e->button == Button1 && e->y < bar_h && e->x >= server_x0 && e->x < server_x1) {
+		c_connect(0);
+		return;
+	}
 	/* the help pane: the wheel scrolls it */
 	if(help_open && e->x >= win_w - help_w() && e->y > bar_h && e->y < win_h - bar_h) {
 		if(e->button == Button4) help_scroll = fmax(0, help_scroll - 3 * row_h);
@@ -4436,15 +4737,15 @@ button(XButtonEvent *e)
 	}
 	if(e->x < panel_w && e->y > bar_h && e->y < win_h - bar_h) {
 		int k = field_at(e->x, e->y);
+		/* the wheel only scrolls the rows: values change by keys and clicks */
 		if(e->button == Button4 || e->button == Button5) {
-			if(k >= 0 && !is_text(k) && F[k].kind != F_REFS && F[k].kind != F_SECTION) {
-				set_focus(k);
-				adjust(k, e->button == Button4 ? 1 : -1, ctrl);
-			} else {
-				panel_scroll += (e->button == Button4 ? -3 : 3) * row_h;
-				if(panel_scroll > panel_total() - (win_h - 2 * bar_h - 2 * pad)) panel_scroll = panel_total() - (win_h - 2 * bar_h - 2 * pad);
-				if(panel_scroll < 0) panel_scroll = 0;
-			}
+			panel_scroll_to(panel_scroll + (e->button == Button4 ? -3 : 3) * row_h);
+			return;
+		}
+		/* the scroll bar: a press puts the thumb under the pointer, dragging moves it */
+		if(e->button == Button1 && panel_bar(NULL, NULL, NULL) && e->x >= panel_w - bar_grab()) {
+			drag_bar = 1;
+			bar_drag_to(e->y);
 			return;
 		}
 		if(e->button == Button2) {
@@ -4508,6 +4809,7 @@ static void
 button_release(XButtonEvent *e)
 {
 	drag_pan = 0;
+	drag_bar = 0;
 	if(stroke) {
 		stroke = 0;
 		if(mask_mode) mask_commit();
@@ -4527,7 +4829,9 @@ static void
 motion(XMotionEvent *e)
 {
 	mx = e->x, my = e->y;
-	if(stroke && mask_mode) {
+	if(drag_bar) {
+		bar_drag_to(e->y);
+	} else if(stroke && mask_mode) {
 		double ix, iy;
 		canvas_to_image(e->x, e->y, &ix, &iy);
 		mask_line(stroke_x, stroke_y, ix, iy);
@@ -4610,6 +4914,18 @@ resize(int w, int h)
 	scroll_to_focus();
 }
 
+/* A window of another program can be gone by the time pinsel answers it (a drag source that
+ * gave up, a paste requestor that quit): Xlib's default handler would end pinsel for that.
+ * Such errors are only noted. */
+static int
+x_error(Display *d, XErrorEvent *e)
+{
+	char text[128];
+	XGetErrorText(d, e->error_code, text, sizeof text);
+	fprintf(stderr, "pinsel: X error ignored: %s (request %d)\n", text, e->request_code);
+	return 0;
+}
+
 static void
 setup_x(void)
 {
@@ -4621,18 +4937,39 @@ setup_x(void)
 		fprintf(stderr, "pinsel: cannot open display\n");
 		exit(1);
 	}
+	XSetErrorHandler(x_error);
 	read_dpi();
 	dpi0 = dpi;
 	setup_font();
-	win_w = (int)round(dpi / 96 * 1200), win_h = (int)round(dpi / 96 * 760);
-	if(win_w > DisplayWidth(dpy, DefaultScreen(dpy)) - 40) win_w = DisplayWidth(dpy, DefaultScreen(dpy)) - 40;
-	if(win_h > DisplayHeight(dpy, DefaultScreen(dpy)) - 80) win_h = DisplayHeight(dpy, DefaultScreen(dpy)) - 80;
+	{
+		/* a window measured in the font: the rows' 52 characters and about as much for the
+		 * picture, 32 lines high - at most half the screen wide and 60 % high; -g says otherwise */
+		const int sw = DisplayWidth(dpy, DefaultScreen(dpy)), sh = DisplayHeight(dpy, DefaultScreen(dpy));
+		if(geom_w > 0 && geom_h > 0)
+			win_w = geom_w, win_h = geom_h;
+		else {
+			win_w = (int)fmin(round(char_w * 100), sw * 0.5);
+			win_h = (int)fmin(round(row_h * 32), sh * 0.6);
+		}
+		if(win_w > sw) win_w = sw;
+		if(win_h > sh) win_h = sh;
+	}
 	wa.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
 	wa.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
 		StructureNotifyMask | FocusChangeMask | LeaveWindowMask;
 	win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, (unsigned)win_w, (unsigned)win_h, 0, CopyFromParent,
 		InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &wa);
 	XSetClassHint(dpy, win, &ch);
+	{
+		XSizeHints *sz = XAllocSizeHints();
+		if(sz) {
+			sz->flags = PMinSize | PSize | (geom_w > 0 ? USSize : 0);
+			sz->min_width = (int)round(char_w * 60), sz->min_height = (int)round(row_h * 16);
+			sz->width = win_w, sz->height = win_h;
+			XSetWMNormalHints(dpy, win, sz);
+			XFree(sz);
+		}
+	}
 	snprintf(title, sizeof title, "pinsel - %s", server);
 	XStoreName(dpy, win, title);
 	a_wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
@@ -4681,9 +5018,11 @@ selection(XSelectionEvent *e)
 	if(e->selection == a_xdnd_selection) {
 		if(data && fmt == 8 && type != a_incr) {
 			char *u = g_strndup((const char *)data, n);
+			/* the source hears at once: loading the pictures takes a while, and a source that
+			 * gave up meanwhile has destroyed its window */
+			dnd_finished(1);
 			dnd_drop(u);
 			g_free(u);
-			dnd_finished(1);
 		} else
 			dnd_finished(0);
 	} else if(type == a_incr)
@@ -4733,11 +5072,12 @@ render_png(const char *out, int w, int h, char **pics, int npics)
 static void
 usage(void)
 {
-	fputs("usage: pinsel [-s server] [-f font] [-o directory] [prompt]\n"
+	fputs("usage: pinsel [-s server] [-f font] [-o directory] [-g WxH] [prompt]\n"
 	      "       pinsel -R out.png [-W width] [-H height] [-d dpi] [-P picture]... [prompt]\n"
 	      "  -s  host:port of a WebUI-style image server (default " DEFAULT_SERVER ")\n"
 	      "  -f  font, pango style (default \"" DEFAULT_FONT "\")\n"
 	      "  -o  where C-x C-s saves (default .)\n"
+	      "  -g  the window's size in pixels (default: from the font, at most half the screen wide, 60 % high)\n"
 	      "The keys are emacs's: F1 (or C-h ?) in the window shows them, M-x runs any command.\n", stderr);
 	exit(2);
 }
@@ -4753,8 +5093,11 @@ main(int argc, char **argv)
 	setlocale(LC_ALL, "");
 	XSetLocaleModifiers("");
 	srand((unsigned)time(NULL) ^ (unsigned)getpid());
-	while((c = getopt(argc, argv, "s:f:o:R:W:H:d:P:h")) != -1)
+	while((c = getopt(argc, argv, "s:f:o:g:R:W:H:d:P:h")) != -1)
 		switch(c) {
+		case 'g':
+			if(sscanf(optarg, "%dx%d", &geom_w, &geom_h) != 2 || geom_w < 200 || geom_h < 150) usage();
+			break;
 		case 'R': render_out = optarg; break;
 		case 'W': rw = atoi(optarg); break;
 		case 'H': rh = atoi(optarg); break;
@@ -4787,7 +5130,9 @@ main(int argc, char **argv)
 			XEvent ev;
 			XNextEvent(dpy, &ev);
 			if(XFilterEvent(&ev, None)) continue;
-			dirty = 1;
+			/* extension events do not change the window: cairo's MIT-SHM uploads answer with
+			 * a ShmCompletion each, and redrawing for those would draw forever */
+			if(ev.type < LASTEvent) dirty = 1;
 			switch(ev.type) {
 			case ConfigureNotify:
 				if(ev.xconfigure.width != win_w || ev.xconfigure.height != win_h)
@@ -4839,13 +5184,23 @@ main(int argc, char **argv)
 				dirty = 1;
 			}
 		}
-		if(job.running || dirty || (message[0] && now() - message_time < 9)) {
-			pthread_mutex_lock(&lock);
-			draw();
-			pthread_mutex_unlock(&lock);
+		/* Redrawn for an event, else on a clock while painting (the spinner, the time left) or
+		 * while a message fades - never back to back without one: the threads take the lock
+		 * between frames. */
+		{
+			const double t = now(), tick = job.running ? 0.15 : message[0] && t - message_time < 9 ? 0.5 : -1;
+			int wait;
+			if(dirty || (tick > 0 && t - last_draw >= tick)) {
+				pthread_mutex_lock(&lock);
+				draw();
+				pthread_mutex_unlock(&lock);
+				last_draw = now();
+			}
+			/* drawing may have read events into Xlib's queue, which poll would not see (cairo's
+			 * MIT-SHM completions among them: taken above without a redraw) */
+			if(XEventsQueued(dpy, QueuedAlready)) continue;
+			wait = tick > 0 ? (int)fmax(1, (tick - (now() - last_draw)) * 1000) : -1;
+			poll(pf, 2, wait);
 		}
-		/* drawing may have read events into Xlib's queue: poll would not see them */
-		if(XEventsQueued(dpy, QueuedAlready)) continue;
-		poll(pf, 2, job.running ? 150 : *message && now() - message_time < 9 ? 500 : -1);
 	}
 }

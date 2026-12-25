@@ -9,6 +9,8 @@ pinsel \- paint with an image model behind a WebUI-style API
 .IR font ]
 .RB [ \-o
 .IR directory ]
+.RB [ \-g
+.IR W x H ]
 .RI [ prompt ]
 .SH DESCRIPTION
 .B pinsel
@@ -24,13 +26,19 @@ X resource.
 .SH OPTIONS
 .TP
 .BI \-s " host:port"
-The server (default localhost:7860).
+The server to start with (default localhost:7860);
+.B C-c c
+connects to another.
 .TP
 .BI \-f " font"
 A pango font description (default "DejaVu Sans Mono 8").
 .TP
 .BI \-o " directory"
 Where C-x C-s saves pictures (default: the current directory).
+.TP
+.BI \-g " W" x H
+The window's size in pixels. Without it the window is sized by the font, at most half the
+screen wide and 60 % of it high.
 .TP
 .I prompt
 The initial prompt.
@@ -104,11 +112,21 @@ A new seed; a random seed per painting.
 .B C-x C-s, C-x C-w
 Save, save as.
 .TP
+.B C-v, M-v
+Scroll the rows a page; so does the wheel over them (it changes no value), and the scroll
+bar at their right edge, dragged or clicked.
+.TP
 .B + \- 0 1, C-l
 Zoom in, out, fit, 100 %; not on a number row, where they start a number.
 .TP
 .B C-x C-=, C-x C--, C-x C-0
 Larger, smaller, normal letters (and everything with them).
+.TP
+.B C-c c
+Connect to another server: host:port or a URL. The servers that answered before are offered
+(kept in
+.IR $XDG_CONFIG_HOME/pinsel/servers );
+a click on the server's name in the top bar does the same.
 .TP
 .B F5
 Ask the server again.
