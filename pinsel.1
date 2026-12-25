@@ -1,0 +1,77 @@
+.TH PINSEL 1 2026-12-24 "pinsel 1.0"
+.SH NAME
+pinsel \- paint with an image model behind a WebUI-style API
+.SH SYNOPSIS
+.B pinsel
+.RB [ \-s
+.IR host:port ]
+.RB [ \-f
+.IR font ]
+.RB [ \-o
+.IR directory ]
+.RI [ prompt ]
+.SH DESCRIPTION
+.B pinsel
+is an X11 window for an image generation server: the request on the left, written out as rows
+(every option the server's model takes), the picture on the right, live while it is made, and
+the session's pictures along the bottom. It speaks the Stable Diffusion WebUI API
+(/sdapi/v1/txt2img, img2img, progress, interrupt, samplers, schedulers) and reads
+/qi/v1/capabilities when the server offers it.
+.PP
+Lengths follow the font's line height at the resolution in the
+.B Xft.dpi
+X resource.
+.SH OPTIONS
+.TP
+.BI \-s " host:port"
+The server (default localhost:7860).
+.TP
+.BI \-f " font"
+A pango font description (default "DejaVu Sans Mono 8").
+.TP
+.BI \-o " directory"
+Where Ctrl+S saves pictures (default: the current directory).
+.TP
+.I prompt
+The initial prompt.
+.SH KEYS
+.TP
+.B Ctrl+Enter
+Paint.
+.TP
+.B Esc
+Stop the painting: the server is asked to stop and answers with what it has; a second Esc,
+or no answer within 10 s, stops waiting for it. Also closes a prompt, leaves a field.
+.TP
+.B Tab, Shift+Tab, Up, Down
+Move between rows.
+.TP
+.B Left, Right
+Change a value; Shift changes it ten times as much.
+.TP
+.B Delete
+Restore a row's default, remove a picture.
+.TP
+.B Ctrl+O
+Add a picture file to the references, init or mask row (Tab completes paths).
+.TP
+.B [ ]
+Previous, next picture of the session.
+.TP
+.B Ctrl+R, Ctrl+E, Ctrl+I
+Take the shown picture's settings; make it a reference; make it the init picture.
+.TP
+.B Ctrl+S, Ctrl+Shift+S
+Save, save as.
+.TP
+.B + \- 0 1
+Zoom in, out, fit, 100 %; not on a number row, where they start a number.
+.TP
+.B F1
+All keys.
+.SH FILES
+Pictures are decoded with Imlib2, so every format its loaders read is accepted.
+.SH SEE ALSO
+.BR nebu (1),
+.BR ocr_tool (1),
+.BR xfiles (1)
